@@ -59,6 +59,8 @@ namespace amber
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_state = {};
+        m_blocks.clear();
+        m_fills.clear();
         m_cancel.store(false, std::memory_order_relaxed);
         m_started_ms = mango::Time::ms();
         m_frozen = false;
@@ -112,9 +114,10 @@ namespace amber
                              size_t merged, size_t split, size_t store, size_t small_files, u64 small_bytes)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        m_state.blocks = std::move(blocks);
-        m_state.small_fills = std::move(fills);
-        m_state.blocks_total = m_state.blocks.size();
+        m_blocks = std::move(blocks);
+        m_fills = std::move(fills);
+        m_state.blocks_total = m_blocks.size();
+        m_state.activity_count = std::min(m_blocks.size(), m_state.activity.size());
         m_state.blocks_done = 0;
         m_state.merged_blocks = merged;
         m_state.split_blocks = split;
@@ -187,17 +190,37 @@ namespace amber
     void Progress::setBlockState(size_t index, BlockState state)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        if (index < m_state.blocks.size())
-            m_state.blocks[index].state = state;
+        noteBlock(index, state);
+    }
+
+    void Progress::noteBlock(size_t index, BlockState state)
+    {
+        if (index >= m_blocks.size())
+            return;
+        auto& block = m_blocks[index];
+        block.state = state;
+        m_state.activity[index * m_state.activity_count / m_blocks.size()] = state;
+        if (block.kind == BlockKind::SmallMerge)
+        {
+            auto it = std::lower_bound(m_fills.begin(), m_fills.end(), index,
+                [](const SmallFill& fill, size_t i) { return fill.block_index < i; });
+            if (it != m_fills.end() && it->block_index == index)
+                m_state.last_fill = *it;
+        }
     }
 
     void Progress::completeBlock(size_t index, u64 uncompressed, u64 compressed, BlockState state)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        if (index < m_state.blocks.size())
+        if (index < m_blocks.size())
         {
-            BlockView& block = m_state.blocks[index];
-            block.state = state;
+            BlockView& block = m_blocks[index];
+            noteBlock(index, state);
+            if (uncompressed && state != BlockState::Fused)
+            {
+                const float ratio = state == BlockState::Stored ? 1.0f : float(compressed) / uncompressed;
+                m_state.recent_ratios[m_state.ratio_count++ % m_state.recent_ratios.size()] = std::min(1.0f, ratio);
+            }
             block.uncompressed = uncompressed;
             block.compressed = compressed;
             if (state == BlockState::Done)
@@ -306,6 +329,8 @@ namespace amber
     ProgressSnapshot Progress::takeResult()
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+        m_blocks = std::vector<BlockView>();
+        m_fills = std::vector<SmallFill>();
         return std::move(m_state);
     }
 

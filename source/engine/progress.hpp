@@ -8,6 +8,7 @@
 
 #include <mango/mango.hpp>
 #include <atomic>
+#include <array>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -121,8 +122,12 @@ namespace amber
         size_t workers = 0;
 
         std::vector<WorkerView> worker_views;
-        std::vector<BlockView> blocks;
-        std::vector<SmallFill> small_fills;
+        // Fixed-size samples keep frame snapshots independent of archive size.
+        std::array<float, 32> recent_ratios {};
+        size_t ratio_count = 0;
+        std::array<BlockState, 128> activity {};
+        size_t activity_count = 0;
+        SmallFill last_fill {};
         std::vector<float> utilization;
         VerifyReport verify;
     };
@@ -162,6 +167,9 @@ namespace amber
     private:
         mutable std::mutex m_mutex;
         ProgressSnapshot m_state;
+        std::vector<BlockView> m_blocks;
+        std::vector<SmallFill> m_fills;
+        void noteBlock(size_t index, BlockState state);
         std::atomic<bool> m_cancel { false };
         u64 m_started_ms = 0;
         bool m_frozen = false;

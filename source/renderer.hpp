@@ -11,6 +11,17 @@
 
 namespace amber
 {
+    // Shared with data/shaders/instruments.frag. Fits the Vulkan 128-byte minimum.
+    struct Instruments
+    {
+        float width, height, x, y;
+        float radius, seconds, speed, peak;
+        float fraction, travel, activity, mode;
+        float graphX, graphY, graphW, graphH;
+        uint32_t samples[16];
+    };
+    static_assert(sizeof(Instruments) == 128);
+
     class Renderer
     {
     public:
@@ -18,7 +29,7 @@ namespace amber
         ~Renderer();
 
         void initialize();
-        bool beginFrame();
+        bool beginFrame(const Instruments& instruments);
         using Overlay = std::function<void(iris::Widgets&, VkExtent2D)>;
         void endFrame(int mouse_x, int mouse_y, const Overlay& overlay);
         int width() const;

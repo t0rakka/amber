@@ -7,6 +7,8 @@
 #include "theme.hpp"
 
 #include <mango/vulkan/allocator.hpp>
+#include <mango/vulkan/compiler.hpp>
+#include <mango/filesystem/file.hpp>
 #include <mango/vulkan/colorspace.hpp>
 #include <mango/vulkan/render_target.hpp>
 
@@ -28,6 +30,87 @@ namespace amber
         explicit Impl(VulkanWindow& window)
             : window(window)
         {
+        }
+
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        VkPipelineLayout layout = VK_NULL_HANDLE;
+
+        ~Impl()
+        {
+            if (pipeline)
+                vkDestroyPipeline(window.device(), pipeline, nullptr);
+            if (layout)
+                vkDestroyPipelineLayout(window.device(), layout, nullptr);
+        }
+
+        void createInstruments()
+        {
+            const VkDevice device = window.device();
+            Compiler compiler;
+            auto vertex = compiler.compile(R"(
+                #version 450
+                void main()
+                {
+                    vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
+                    gl_Position = vec4(p * 2.0 - 1.0, 0, 1);
+                })", ShaderStage::Vertex);
+            filesystem::File file(assets::data(), "shaders/instruments.frag");
+            auto fragment = compiler.compile(std::string_view(reinterpret_cast<const char*>(file.data()), file.size()), ShaderStage::Fragment);
+            if (!vertex || !fragment)
+                MANGO_EXCEPTION("Amber instruments: {} {}", vertex.log, fragment.log);
+
+            VkPushConstantRange range {VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Instruments)};
+            VkPipelineLayoutCreateInfo info {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+            info.pushConstantRangeCount = 1;
+            info.pPushConstantRanges = &range;
+            if (vkCreatePipelineLayout(device, &info, nullptr, &layout) != VK_SUCCESS)
+                MANGO_EXCEPTION("Unable to create instrument layout");
+
+            VkPipelineShaderStageCreateInfo stages[] = {
+                {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT,
+                    Compiler::createShaderModule(device, vertex), "main"},
+                {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT,
+                    Compiler::createShaderModule(device, fragment), "main"}
+            };
+            VkPipelineVertexInputStateCreateInfo vertices {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+            VkPipelineInputAssemblyStateCreateInfo assembly {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+            assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+            VkPipelineViewportStateCreateInfo viewport {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+            viewport.viewportCount = viewport.scissorCount = 1;
+            VkPipelineRasterizationStateCreateInfo raster {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+            raster.lineWidth = 1;
+            VkPipelineMultisampleStateCreateInfo samples {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+            samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+            VkPipelineColorBlendAttachmentState color {};
+            color.colorWriteMask = 15;
+            VkPipelineColorBlendStateCreateInfo blend {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+            blend.attachmentCount = 1;
+            blend.pAttachments = &color;
+            VkDynamicState dynamic[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+            VkPipelineDynamicStateCreateInfo states {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+            states.dynamicStateCount = 2;
+            states.pDynamicStates = dynamic;
+            VkFormat format = scene->format();
+            VkPipelineRenderingCreateInfo rendering {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+            rendering.colorAttachmentCount = 1;
+            rendering.pColorAttachmentFormats = &format;
+            VkGraphicsPipelineCreateInfo pipelineInfo {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+            pipelineInfo.pNext = &rendering;
+            pipelineInfo.stageCount = 2;
+            pipelineInfo.pStages = stages;
+            pipelineInfo.pVertexInputState = &vertices;
+            pipelineInfo.pInputAssemblyState = &assembly;
+            pipelineInfo.pViewportState = &viewport;
+            pipelineInfo.pRasterizationState = &raster;
+            pipelineInfo.pMultisampleState = &samples;
+            pipelineInfo.pColorBlendState = &blend;
+            pipelineInfo.pDynamicState = &states;
+            pipelineInfo.layout = layout;
+            auto result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline);
+            for (auto& stage : stages)
+                vkDestroyShaderModule(device, stage.module, nullptr);
+            if (result != VK_SUCCESS)
+                MANGO_EXCEPTION("Unable to create instrument pipeline");
         }
 
         void ensureScene()
@@ -73,9 +156,10 @@ namespace amber
             m_impl->window.device(),
             VK_API_VERSION_1_3);
         m_impl->ensureScene();
+        m_impl->createInstruments();
     }
 
-    bool Renderer::beginFrame()
+    bool Renderer::beginFrame(const Instruments& instruments)
     {
         m_impl->ensureScene();
         m_impl->frame = m_impl->window.beginDraw();
@@ -107,6 +191,16 @@ namespace amber
             .pColorAttachments = &color,
         };
         vkCmdBeginRendering(cmd, &rendering);
+        if (instruments.width > 0)
+        {
+            const auto extent = rendering.renderArea.extent;
+            VkViewport viewport {0, 0, float(extent.width), float(extent.height), 0, 1};
+            vkCmdSetViewport(cmd, 0, 1, &viewport);
+            vkCmdSetScissor(cmd, 0, 1, &rendering.renderArea);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->pipeline);
+            vkCmdPushConstants(cmd, m_impl->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(instruments), &instruments);
+            vkCmdDraw(cmd, 3, 1, 0, 0);
+        }
         vkCmdEndRendering(cmd);
         m_impl->scene->endColorAttachment(cmd);
 

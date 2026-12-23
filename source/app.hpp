@@ -74,6 +74,8 @@ namespace amber
         void beginVerify();
         void settleJob();
         void dismissReport();
+        void updateInstruments();
+        void drawDial(iris::Widgets& ui);
         void drawReport(iris::Widgets& ui, int width, int height);
         void settleScan();
         void startArchiveScan(std::string path);
@@ -86,7 +88,7 @@ namespace amber
         void drawScanning(iris::Widgets& ui, int width, int height);
         void drawHeader(iris::Widgets& ui, int width, const char* mode, const std::string& detail);
         void drawBar(iris::Widgets& ui, iris::Rect r, float fraction, iris::Color fill);
-        iris::Color blockColor(const iris::Palette& colors, const BlockView& block) const;
+        iris::Color blockColor(const iris::Palette& colors, BlockState state) const;
         iris::Color archiveBlockColor(const iris::Palette& colors, const mango::filesystem::hbs::Block& block) const;
 
         Window& m_window;
@@ -120,6 +122,20 @@ namespace amber
 
         ArchiveInfo m_archive;
         ProgressSnapshot m_result;
+        struct Meter
+        {
+            struct Sample { u64 time, bytes; double speed; };
+            std::array<Sample, 32> history {};
+            size_t count = 0;
+            u64 lastTime = 0;
+            u64 finishedAt = 0;
+            double finalNeedle = 0;
+            double needle = 0;
+            double peak = 0;
+            double range = 500;
+            double travel = 0;
+        } m_meter;
+        Instruments m_instruments {};
         double m_list_offset = 0;
         iris::Scrollbar m_list_bar;
 

@@ -305,6 +305,7 @@ namespace amber
         m_job_kind = JobKind::Compress;
         m_mode = Mode::Compress;
         m_result = {};
+        m_meter = {};
         m_screen = Screen::Working;
         requestRedraw();
     }
@@ -318,6 +319,7 @@ namespace amber
         m_job_kind = JobKind::Extract;
         m_mode = Mode::Decompress;
         m_result = {};
+        m_meter = {};
         m_screen = Screen::Working;
         requestRedraw();
     }
@@ -330,6 +332,7 @@ namespace amber
         m_job_kind = JobKind::Verify;
         m_mode = Mode::Decompress;
         m_result = {};
+        m_meter = {};
         m_screen = Screen::Working;
         requestRedraw();
     }
@@ -340,14 +343,13 @@ namespace amber
             return;
 
         m_result = m_job.progress().takeResult();
-        // Keep only summary data once the live visualization has stopped.
-        m_result.blocks = std::vector<BlockView>();
-        m_result.small_fills = std::vector<SmallFill>();
         if (m_job_kind != JobKind::Compress)
         {
             applyVerifyReport(m_archive, m_result.verify);
             m_result.verify.files = std::vector<VerifyFileResult>();
         }
+        m_meter.finishedAt = mango::Time::ms();
+        m_meter.finalNeedle = m_meter.needle;
         m_screen = Screen::Report;
     }
 
@@ -587,8 +589,11 @@ namespace amber
 
         settleScan();
         settleJob();
-        if (m_screen == Screen::Scanning || m_screen == Screen::Working)
-            m_window.requestFrameIn(1.0 / 30.0);
+        if (m_screen == Screen::Scanning || m_screen == Screen::Working ||
+            (m_screen == Screen::Report && mango::Time::ms() - m_meter.finishedAt < 600))
+            m_window.requestFrameIn(1.0 / 60.0);
+        else if (m_screen == Screen::CompressDialog)
+            m_window.requestFrameIn(1.0 / 24.0);
 
         switch (m_screen)
         {
@@ -601,7 +606,10 @@ namespace amber
             case Screen::Idle: m_window.setTitle("Amber"); break;
         }
 
-        if (!m_renderer.beginFrame())
+        if (m_screen == Screen::Working)
+            m_result = m_job.snapshot();
+        updateInstruments();
+        if (!m_renderer.beginFrame(m_instruments))
             return;
 
         m_renderer.endFrame(m_mouse_x, m_mouse_y, [&](iris::Widgets& ui, VkExtent2D extent)
@@ -613,15 +621,15 @@ namespace amber
     void App::drawBar(iris::Widgets& ui, Rect r, float fraction, iris::Color fill)
     {
         fraction = std::clamp(fraction, 0.0f, 1.0f);
-        ui.canvas.draw(r, ui.colors.idle, std::max(1, ui.px(1)));
+        ui.canvas.draw(r, ui.colors.idle);
         const int w = int(std::round((r.w - 2) * fraction));
         if (w > 0)
             ui.canvas.draw({ r.x + 1, r.y + 1, w, std::max(1, r.h - 2) }, fill);
     }
 
-    iris::Color App::blockColor(const iris::Palette& colors, const BlockView& block) const
+    iris::Color App::blockColor(const iris::Palette& colors, BlockState state) const
     {
-        switch (block.state)
+        switch (state)
         {
             case BlockState::Pending: return colors.idle;
             case BlockState::Reading: return colors.lavender;
@@ -646,7 +654,7 @@ namespace amber
             case Screen::Scanning: drawScanning(ui, width, height); break;
             case Screen::CompressDialog: drawDialog(ui, width, height); break;
             case Screen::Report: drawReport(ui, width, height); break;
-            case Screen::Working: drawWorking(ui, width, height, m_job.snapshot()); break;
+            case Screen::Working: drawWorking(ui, width, height, m_result); break;
             case Screen::Decompress: drawDecompress(ui, width, height); break;
         }
     }
@@ -680,10 +688,15 @@ namespace amber
 
         drawHeader(ui, width, "COMPRESS", "Create archive");
 
-        int y = px(68);
-        ui.label(px(24), y, "Inputs", c.muted, 12);
+        // Keep the right-hand instrument visible on wide screens.
+        const bool wide = width >= px(900) && height >= px(570);
+        if (wide)
+            width = int(width * .594f);
+        const int space = std::clamp((height - px(616))/5, 0, px(36));
+        int y = px(74) + space;
+        ui.label(px(24), y, "01    /    SOURCE", theme::cyan, 12);
         y += px(22);
-        const size_t show = std::min(m_inputs.size(), size_t(std::clamp((height - px(530)) / px(20), 0, 4)));
+        const size_t show = std::min(m_inputs.size(), size_t(std::clamp((height - px(520)) / px(20), 1, 4)));
         for (size_t i = 0; i < show; ++i)
         {
             ui.caption({ px(24), y, width - px(48), px(20) }, m_inputs[i], c.white, 13);
@@ -696,12 +709,13 @@ namespace amber
         }
 
         y += px(16);
-        ui.label(px(24), y, fmt::format("{} files, {} to compress", m_scan.files, formatBytes(m_scan.bytes)), c.white, 14);
+        ui.label(px(24), y, fmt::format("{}    /    {} files", formatBytes(m_scan.bytes), m_scan.files), c.white, 20);
         y += px(22);
         ui.caption({ px(24), y, width - px(48), px(20) }, "Output  " + m_output, c.muted, 12);
         y += px(36);
 
-        ui.label(px(24), y, "Intent", c.muted, 12);
+        y += space;
+        ui.label(px(24), y, "02    /    PRESET", theme::cyan, 12);
         y += px(22);
         const auto preset = applyIntent(m_options.intent, {});
         const bool custom = preset.method != m_options.method || preset.level != m_options.level ||
@@ -712,135 +726,43 @@ namespace amber
         for (int i = 0; i < 4; ++i)
         {
             m_intent_btns[size_t(i)] = { px(24) + i * (intent_w + px(6)), y, intent_w, px(32) };
-            ui.button(m_intent_btns[size_t(i)], intents[i], !custom && int(m_options.intent) == i, true, 12);
+            theme::button(ui, m_intent_btns[size_t(i)], intents[i], !custom && int(m_options.intent) == i, true, 12);
         }
-        y += px(40);
+        y += px(50);
         ui.label(px(24), y, custom ? "Custom settings" : intentHint(m_options.intent), c.muted, 12);
         y += px(28);
 
-        ui.label(px(24), y, "Method", c.muted, 12);
+        y += space;
+        ui.label(px(24), y, "03    /    CODEC", theme::cyan, 12);
         y += px(22);
         m_method_btns.assign(m_methods.size(), {});
-        int x = px(24);
-        int row_h = px(28);
+        const int columns = std::max(1, std::min(int(m_methods.size()), wide ? 6 : (width-px(48))/px(72)));
+        const int stride = (width-px(42)) / columns;
         for (size_t i = 0; i < m_methods.size(); ++i)
         {
-            const int bw = std::max(px(64), int(m_methods[i].size()) * px(9) + px(18));
-            if (x + bw > width - px(24))
-            {
-                x = px(24);
-                y += row_h + px(6);
-            }
-            m_method_btns[i] = { x, y, bw, row_h };
-            ui.button(m_method_btns[i], m_methods[i], int(i) == m_method_index, true, 12);
-            x += bw + px(6);
+            m_method_btns[i] = {px(24) + int(i%columns)*stride, y + int(i/columns)*px(36), stride-px(6), px(30)};
+            theme::button(ui, m_method_btns[i], m_methods[i], int(i) == m_method_index, true, 12);
         }
-        y += row_h + px(20);
+        y += int((m_methods.size()+columns-1)/columns)*px(36)+px(12);
 
         ui.label(px(24), y + px(12), "Level", c.muted, 12);
         m_level_minus = { px(80), y, px(32), px(28) };
         m_level_plus = { px(160), y, px(32), px(28) };
-        ui.button(m_level_minus, "−", false, m_options.store_threshold && m_options.level > 0, 14);
+        theme::button(ui, m_level_minus, "−", false, m_options.store_threshold && m_options.level > 0, 14);
         ui.label(px(128), y + px(14), fmt::format("{}", m_options.level), c.white, 14, true);
-        ui.button(m_level_plus, "+", false, m_options.store_threshold && m_options.level < 10, 14);
+        theme::button(ui, m_level_plus, "+", false, m_options.store_threshold && m_options.level < 10, 14);
 
         m_store_toggle = { px(220), y, px(220), px(28) };
         if (m_options.store_threshold)
-            ui.toggle(m_store_toggle, "Keep poorly compressed raw", m_options.store_threshold < 100);
+            theme::button(ui, m_store_toggle, "Keep poorly compressed raw", m_options.store_threshold < 100, true, 12);
         else
             ui.caption(m_store_toggle, "Compression disabled", c.muted, 12);
-        y += px(52);
 
         m_compress_btn = { px(24), height - px(64), px(160), px(36) };
         m_cancel_btn = { px(196), height - px(64), px(120), px(36) };
-        ui.button(m_compress_btn, "Compress", true, true, 14);
-        ui.button(m_cancel_btn, "Cancel", false, true, 14);
-        MANGO_UNREFERENCED(y);
-    }
+        theme::button(ui, m_compress_btn, "Compress", true, true, 14);
+        theme::button(ui, m_cancel_btn, "Cancel", false, true, 14);
 
-    void App::drawWorking(iris::Widgets& ui, int width, int height, const ProgressSnapshot& snap)
-    {
-        const auto& c = ui.colors;
-        auto px = [&](int n) { return ui.px(n); };
-
-        const bool compress = m_job_kind == JobKind::Compress;
-        drawHeader(ui, width, compress ? "COMPRESS" : m_job_kind == JobKind::Verify ? "VERIFY" : "DECOMPRESS", snap.archive);
-        const int left = px(20);
-        const int w = width - 2 * left;
-        const int bottom = height - px(64);
-        const bool cancelling = m_job.progress().cancelled();
-        ui.caption({left, px(58), w, px(26)}, cancelling ? "Cancelling…" : snap.message, c.white, 14);
-        drawBar(ui, {left, px(92), w - px(80), px(18)}, float(snap.fraction), c.yellow);
-        ui.label(width - px(52), px(101), fmt::format("{:.1f}%", snap.fraction * 100), c.white, 12, true);
-
-        int y = px(124);
-        auto line = [&](const std::string& text)
-        {
-            if (y + px(26) <= bottom)
-                ui.caption({left, y, w, px(26)}, text, c.white, 13);
-            y += px(26);
-        };
-        line(fmt::format("{} / {}    ·    {} files    ·    {} / {} blocks",
-            formatBytes(snap.bytes_done), formatBytes(snap.bytes_in), snap.files, snap.blocks_done, snap.blocks_total));
-        line(fmt::format("Elapsed  {}    ·    Average  {:.1f} MiB/s    ·    ETA  {}",
-            formatDuration(snap.elapsed_ms), snap.speed_mbs,
-            snap.eta_s > 0 ? formatDuration(u64(snap.eta_s * 1000)) : "—"));
-        if (compress)
-            line(fmt::format("{}    ·    Output  {}    ·    Ratio  {}", snap.method, formatBytes(snap.bytes_out),
-                snap.bytes_done ? fmt::format("{:.1f}%", snap.ratio * 100) : "—"));
-
-        if (w > 0 && !snap.worker_views.empty() && y + px(64) <= bottom)
-        {
-            const size_t count = snap.worker_views.size();
-            const auto busy = std::count_if(snap.worker_views.begin(), snap.worker_views.end(),
-                [](const WorkerView& worker) { return worker.busy; });
-            line(fmt::format("Active tasks    {} / {}", busy, count));
-            for (size_t i = 0; i < count; ++i)
-            {
-                const int x = int(i * w / count);
-                const int end = int((i + 1) * w / count);
-                ui.canvas.draw({left + x, y, std::max(1, end - x - 1), px(15)},
-                    snap.worker_views[i].busy ? c.yellow : c.idle);
-            }
-            y += px(30);
-        }
-
-        if (w > 0 && !snap.blocks.empty() && y + px(80) <= bottom)
-        {
-            line("Blocks");
-            const int h = std::min(px(130), bottom - y - px(10));
-            // Group adjacent blocks once individual cells would be too small.
-            const size_t count = snap.blocks.size();
-            const int cols = std::max(1, std::min(w / px(5), int(std::ceil(std::sqrt(double(count) * w / h)))));
-            const int rows = std::max(1, std::min(h / px(5), int((count + cols - 1) / cols)));
-            const size_t cells = std::min(count, size_t(cols * rows));
-            for (size_t i = 0; i < cells; ++i)
-            {
-                const int x = int(i % cols) * w / cols;
-                const int top = int(i / cols) * h / rows;
-                ui.canvas.draw({left + x, y + top, std::max(1, w / cols - 1), std::max(1, h / rows - 1)},
-                    blockColor(c, snap.blocks[i * count / cells]));
-            }
-            y += h + px(10);
-        }
-
-        if (!snap.small_fills.empty() && y + px(48) <= bottom)
-        {
-            line(fmt::format("{} small files in {} blocks", snap.small_files, snap.small_fills.size()));
-            for (const auto& fill : snap.small_fills)
-            {
-                if (y + px(20) > bottom)
-                    break;
-                drawBar(ui, {left, y, w - px(166), px(14)}, fill.capacity ? float(fill.bytes) / fill.capacity : 0,
-                    blockColor(c, snap.blocks[fill.block_index]));
-                ui.caption({width - px(170), y, px(150), px(14)},
-                    fmt::format("{} files  {}", fill.files, formatBytes(fill.bytes)), c.muted, 11);
-                y += px(20);
-            }
-        }
-
-        m_cancel_btn = {width - px(140), height - px(48), px(120), px(32)};
-        ui.button(m_cancel_btn, "Cancel", false, !cancelling, 13);
     }
 
     void App::drawReport(iris::Widgets& ui, int width, int height)
@@ -855,14 +777,16 @@ namespace amber
         const char* outcome = !success ? (r.phase == Phase::Cancelled ? "cancelled" : "failed") :
             !compress && !extract && !r.verify.checked ? "unavailable" : "complete";
         drawHeader(ui, width, "REPORT", r.archive);
-        const int left = px(20);
-        const int w = width - 2 * left;
+        drawDial(ui);
+        const int left = m_instruments.radius > 0 ? int(width * .48f) : px(20);
+        const int w = width - left - px(20);
         const auto accent = !success || (!compress && !extract && !r.verify.checked) ? c.yellow : c.mint;
-        ui.caption({left, px(64), w, px(32)}, fmt::format("{} {}", action, outcome), accent, 18);
-        int y = px(108);
+        const int top = std::max(px(58), (height - px(416))/2);
+        ui.caption({left, top, w, px(36)}, fmt::format("{} {}", action, outcome), accent, 23);
+        int y = top + px(46);
         auto row = [&](const char* name, const std::string& value)
         {
-            const int h = px(32);
+            const int h = std::clamp((height - top - px(110))/10, px(20), px(36));
             if (y + h > height - px(60))
                 return;
             ui.canvas.draw({left, y, w, h - 1}, c.panel);
@@ -893,20 +817,25 @@ namespace amber
             row("Method", r.method == "none" ? "Store only" : fmt::format("{}    level {}", r.method, r.level));
             row("Timing", fmt::format("Scan  {}    Write  {}", formatDuration(r.scan_ms), formatDuration(r.compress_ms)));
         }
+        if (m_meter.peak > 0)
+            row("Peak", fmt::format("{:.1f} MiB/s",m_meter.peak));
         if (r.blocks_total)
             row("Blocks", fmt::format("{} / {}", r.blocks_done, r.blocks_total));
         m_close_btn = {width - px(170), height - px(48), px(150), px(32)};
-        ui.button(m_close_btn, compress ? "Done" : "Back to archive", true, true, 13);
+        theme::button(ui, m_close_btn, compress ? "Done" : "Back to archive", true, true, 13);
     }
 
     void App::drawHeader(iris::Widgets& ui, int width, const char* mode, const std::string& detail)
     {
         const auto& c = ui.colors;
         auto px = [&](int n) { return ui.px(n); };
-        ui.canvas.draw({ 0, 0, width, px(48) }, c.panel);
-        ui.label(px(18), px(24), "AMBER", c.yellow, 16);
-        ui.label(px(92), px(24), mode, c.white, 13);
-        ui.caption({ px(210), px(12), width - px(230), px(24) }, detail, c.muted, 12);
+        ui.canvas.draw({0,0,width,px(48)}, c.panel);
+        ui.canvas.draw({0,px(47),width,1}, iris::Color(.09f,.32f,.48f,.65f));
+        for (int i=0; i<3; ++i)
+            ui.canvas.draw({px(14+i*5),px(16+i*3),px(3),px(17-i*3)},c.yellow);
+        ui.label(px(38), px(24), "AMBER", c.yellow, 16);
+        ui.label(px(116), px(24), mode, theme::cyan, 12);
+        ui.caption({ px(228), px(12), width - px(248), px(24) }, detail, c.muted, 12);
     }
 
     iris::Color App::archiveBlockColor(const iris::Palette& colors, const mango::filesystem::hbs::Block& block) const
@@ -938,7 +867,7 @@ namespace amber
             ? double(m_archive.archive_bytes) / double(m_archive.uncompressed_bytes) : 1.0;
 
         const int stats_h = px(92);
-        ui.canvas.draw({ px(16), y, width - px(32), stats_h }, c.panel);
+        theme::glass(ui, {px(16), y, width - px(32), stats_h}, theme::cyan);
         const int col = (width - px(48)) / 4;
         auto stat = [&](int column, int row, const char* name, const std::string& value)
         {
@@ -1091,9 +1020,9 @@ namespace amber
         m_close_btn = { px(330), height - px(48), px(100), px(32) };
         if (width > px(550))
             ui.caption({px(448), height - px(48), width - px(464), px(32)}, "To  " + m_output, c.muted, 12);
-        ui.button(m_extract_btn, "Decompress", true, true, 13);
-        ui.button(m_verify_btn, "Verify archive", false, true, 13);
-        ui.button(m_close_btn, "Close", false, true, 13);
+        theme::button(ui, m_extract_btn, "Decompress", true, true, 13);
+        theme::button(ui, m_verify_btn, "Verify archive", false, true, 13);
+        theme::button(ui, m_close_btn, "Close", false, true, 13);
     }
 
     void App::drawScanning(iris::Widgets& ui, int width, int height)

@@ -18,6 +18,14 @@ Drop an `.hbs`, `.zip`, `.7z`, `.rar`, `.iso`, or other Mango container to enter
 
 Compression, extraction and verification leave a report on screen. Press Enter or Esc to dismiss it. After extraction or verification this returns to the archive contents, where individual results are shown. Existing output names are preserved by choosing a numbered archive or extraction folder.
 
+The live dial shows processed input in MiB/s over roughly the last 320 ms.
+Its scale expands automatically. The cyan marker records the peak and the
+outer ring tracks overall completion. The report holds the average speed.
+Block lanes illustrate recent size ratios, reversing the transformation
+during extraction. The strips below show active task slots and the latest
+state in each region of the block layout. Containers without block callbacks
+use file-level progress.
+
 Formats stored without recompression live in `source/engine/formats.hpp`.
 
 The archive reader and writer are a part of Mango (`mango/filesystem/hbs.hpp`), shared with `mango-compress` and `mango-decompress`. `source/engine/compress.cpp` and `extract.cpp` forward their progress to the UI.
