@@ -1,0 +1,40 @@
+# Amber
+
+HBS archive tool built on [MANGO](https://github.com/t0rakka/mango) and [Iris](https://github.com/t0rakka/iris). Amber creates, inspects, verifies, and extracts `.hbs` archives — the same container `mango-compress` and `mango-decompress` write and read.
+
+HBS is a block container over Mango's filesystem (`Path` + `File`). Large files split into 4 MB macro-blocks that compress and decompress in parallel. Files smaller than 64 KB fuse into 2 MB blocks. The mapper keeps a decompressed-block cache so archives can be browsed without extracting.
+
+## Usage
+
+```bash
+./build/amber
+./build/amber ~/data/photos
+./build/amber ~/data/photos.hbs
+```
+
+Drop a folder or files onto the window to compress. Choose an intent (balanced, fast extract, small archive, store only), then method and level. During compression the window shows worker activity, block progress, small-file fusion fill, live ratio, speed, ETA, and statistics.
+
+Drop an `.hbs`, `.zip`, `.7z`, `.rar`, `.iso`, or other Mango container to enter decompress mode. HBS uses the fast block decoder. Other containers extract per file through the container index. **Verify archive** checks checksums and reports pass or fail per file.
+
+Formats stored without recompression live in `source/engine/formats.hpp`.
+
+The archive reader and writer are a part of Mango (`mango/filesystem/hbs.hpp`), shared with `mango-compress` and `mango-decompress`. `source/engine/compress.cpp` and `extract.cpp` forward their progress to the UI.
+
+## Building
+
+Same layout as iFap: CMake presets, Ninja, installed Mango and Iris.
+
+```bash
+cmake --preset default
+cmake --build --preset default
+./build/amber
+```
+
+Windows (vcpkg):
+
+```powershell
+cmake --preset vcpkg
+cmake --build --preset vcpkg
+```
+
+Assets load from `../data/` relative to the binary, or from `amber.hbs` beside the executable.
