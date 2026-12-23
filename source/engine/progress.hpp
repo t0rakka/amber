@@ -71,7 +71,6 @@ namespace amber
         size_t file_count = 0;
         u32 part_index = 0;
         u32 part_count = 1;
-        std::string title;
     };
 
     struct SmallFill
@@ -80,7 +79,6 @@ namespace amber
         u64 bytes = 0;
         u64 capacity = 0;
         size_t files = 0;
-        BlockState state = BlockState::Pending;
     };
 
     struct ProgressSnapshot
@@ -149,8 +147,10 @@ namespace amber
         void completeBlock(size_t index, u64 uncompressed, u64 compressed, BlockState state);
         void addBytesOut(u64 bytes);
         void setBytesOut(u64 bytes);
-        void setExtract(u64 done, u64 total, size_t blocks_done, size_t blocks_total);
-        void setTimes(u64 elapsed_ms, u64 compress_ms);
+        void setExtract(u64 done, u64 total);
+        void finishRead(bool extract, std::string destination);
+        ProgressSnapshot takeResult();
+        void setTimes(u64 scan_ms, u64 compress_ms);
         void setUtilization(std::vector<float> values);
         void setVerifyReport(VerifyReport report);
         void finish(Phase phase, std::string message);

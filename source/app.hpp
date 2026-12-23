@@ -34,6 +34,7 @@ namespace amber
         void onClose();
         void onMouseMove(int x, int y);
         void onMouseClick(int x, int y, MouseButton button, int count);
+        void onKeyRelease(Keycode code);
         void onKeyPress(Keycode code, u32 mask);
         void onDropFiles(const mango::filesystem::FileIndex& index);
         void onResize(int width, int height);
@@ -53,6 +54,7 @@ namespace amber
             Scanning,
             CompressDialog,
             Working,
+            Report,
             Decompress,
         };
 
@@ -71,6 +73,8 @@ namespace amber
         void beginExtract();
         void beginVerify();
         void settleJob();
+        void dismissReport();
+        void drawReport(iris::Widgets& ui, int width, int height);
         void settleScan();
         void startArchiveScan(std::string path);
         void startInputScan(std::vector<std::string> inputs);
@@ -91,6 +95,7 @@ namespace amber
         Mode m_mode = Mode::None;
         Screen m_screen = Screen::Idle;
         JobKind m_job_kind = JobKind::None;
+        Keycode m_actionKey = mango::KEYCODE_NONE;
         int m_mouse_x = -1;
         int m_mouse_y = -1;
         bool m_shutdown = false;
@@ -114,7 +119,7 @@ namespace amber
         int m_method_index = 0;
 
         ArchiveInfo m_archive;
-        VerifyReport m_verify;
+        ProgressSnapshot m_result;
         double m_list_offset = 0;
         iris::Scrollbar m_list_bar;
 

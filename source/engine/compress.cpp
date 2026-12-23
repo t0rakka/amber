@@ -59,8 +59,8 @@ namespace amber
 
             void onGather(const hbs::Inputs& inputs, u64 current, u64 total) override
             {
-                if (total)
-                    m_progress.setExtract(current, total, current, total);
+                MANGO_UNREFERENCED(current);
+                MANGO_UNREFERENCED(total);
                 m_progress.setScan(inputs.files.size(), inputs.folders.size(), inputs.bytes, Time::ms() - m_time0);
             }
 
@@ -85,7 +85,6 @@ namespace amber
                     view.file_count = block.sources.size();
                     view.part_index = block.part_index;
                     view.part_count = block.part_count;
-                    view.title = title(i);
                     views.push_back(std::move(view));
 
                     switch (block.kind)
@@ -101,7 +100,7 @@ namespace amber
                             ++merged;
                             small_files += block.sources.size();
                             small_bytes += block.bytes;
-                            fills.push_back({ i, block.bytes, hbs::merge_block_size, block.sources.size(), BlockState::Pending });
+                            fills.push_back({ i, block.bytes, hbs::merge_block_size, block.sources.size() });
                             break;
                         case hbs::LayoutBlock::Kind::Stored:
                             ++store;
@@ -271,7 +270,7 @@ namespace amber
         ProgressObserver observer(progress);
         const hbs::WriteResult result = hbs::writeArchive(archive, inputs, write_options, &observer);
 
-        progress.setTimes(progress.snapshot().elapsed_ms, result.write_ms);
+        progress.setTimes(result.gather_ms, result.write_ms);
         progress.setBytesOut(result.bytes_out);
         progress.finish(Phase::Done, fmt::format("Compressed {} → {} ({:.1f}%)",
             formatBytes(result.bytes_in),

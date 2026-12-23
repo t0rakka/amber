@@ -14,7 +14,9 @@ HBS is a block container over Mango's filesystem (`Path` + `File`). Large files 
 
 Drop a folder or files onto the window to compress. Choose an intent (balanced, fast extract, small archive, store only), then method and level. During compression the window shows worker activity, block progress, small-file fusion fill, live ratio, speed, ETA, and statistics.
 
-Drop an `.hbs`, `.zip`, `.7z`, `.rar`, `.iso`, or other Mango container to enter decompress mode. HBS uses the fast block decoder. Other containers extract per file through the container index. **Verify archive** checks checksums and reports pass or fail per file.
+Drop an `.hbs`, `.zip`, `.7z`, `.rar`, `.iso`, or other Mango container to enter decompress mode. HBS uses the fast block decoder. Other containers extract per file through the container index. **Verify archive** checks available checksums. Files without a usable checksum are reported as skipped.
+
+Compression, extraction and verification leave a report on screen. Press Enter or Esc to dismiss it. After extraction or verification this returns to the archive contents, where individual results are shown. Existing output names are preserved by choosing a numbered archive or extraction folder.
 
 Formats stored without recompression live in `source/engine/formats.hpp`.
 

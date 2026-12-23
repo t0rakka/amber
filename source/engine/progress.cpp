@@ -189,11 +189,6 @@ namespace amber
         std::lock_guard<std::mutex> lock(m_mutex);
         if (index < m_state.blocks.size())
             m_state.blocks[index].state = state;
-        for (SmallFill& fill : m_state.small_fills)
-        {
-            if (fill.block_index == index)
-                fill.state = state;
-        }
     }
 
     void Progress::completeBlock(size_t index, u64 uncompressed, u64 compressed, BlockState state)
@@ -211,13 +206,11 @@ namespace amber
                 ++m_state.stored_after_compress;
         }
 
-        for (SmallFill& fill : m_state.small_fills)
-        {
-            if (fill.block_index == index)
-                fill.state = state;
-        }
-
         ++m_state.blocks_done;
+        // The reader publishes actual file bytes through onUpdate. Block
+        // notifications may race that update and include unused block space.
+        if (m_state.phase == Phase::Extracting || m_state.phase == Phase::Verifying)
+            return;
         m_state.bytes_done += uncompressed;
         m_state.bytes_out += compressed;
 
@@ -247,13 +240,11 @@ namespace amber
             m_state.ratio = double(bytes) / double(m_state.bytes_in);
     }
 
-    void Progress::setExtract(u64 done, u64 total, size_t blocks_done, size_t blocks_total)
+    void Progress::setExtract(u64 done, u64 total)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_state.bytes_done = done;
         m_state.bytes_in = total;
-        m_state.blocks_done = blocks_done;
-        m_state.blocks_total = blocks_total;
         m_state.fraction = total ? double(done) / double(total) : 1.0;
         m_state.elapsed_ms = mango::Time::ms() - m_started_ms;
         if (m_state.elapsed_ms > 0)
@@ -264,10 +255,10 @@ namespace amber
             m_state.eta_s = 0;
     }
 
-    void Progress::setTimes(u64 elapsed_ms, u64 compress_ms)
+    void Progress::setTimes(u64 scan_ms, u64 compress_ms)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        m_state.elapsed_ms = elapsed_ms;
+        m_state.scan_ms = scan_ms;
         m_state.compress_ms = compress_ms;
     }
 
@@ -296,6 +287,26 @@ namespace amber
         m_frozen = true;
         for (WorkerView& worker : m_state.worker_views)
             worker.busy = false;
+    }
+
+    void Progress::finishRead(bool extract, std::string destination)
+    {
+        // Called by the job thread after the reader has joined its workers.
+        const auto& report = m_state.verify;
+        if (report.errors)
+            finish(Phase::Failed, fmt::format("{} checksum errors", report.errors));
+        else if (extract)
+            finish(Phase::Done, "Extracted to " + destination);
+        else if (!report.checked)
+            finish(Phase::Done, "Read complete. No checksums available.");
+        else
+            finish(Phase::Done, fmt::format("{} files verified", report.checked));
+    }
+
+    ProgressSnapshot Progress::takeResult()
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return std::move(m_state);
     }
 
     ProgressSnapshot Progress::snapshot() const

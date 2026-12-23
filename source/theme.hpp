@@ -27,5 +27,6 @@ namespace amber::theme
         colors.disabledField = colors.lavender * 0.22f + colors.panel * 0.78f;
     }
 
+    inline constexpr const char* icons[] = { "icons/amber.jpg" };
     inline constexpr const char* fontFile = "fonts/IBMPlexSans-Regular.ttf";
 }

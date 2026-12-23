@@ -238,22 +238,21 @@ namespace amber
 
     void applyVerifyReport(ArchiveInfo& archive, const VerifyReport& report)
     {
-        for (ArchiveEntry& entry : archive.entries)
+        std::unordered_map<std::string_view, const VerifyFileResult*> results;
+        results.reserve(report.files.size());
+        for (const auto& file : report.files)
+            results.emplace(file.name, &file);
+
+        for (auto& entry : archive.entries)
         {
+            entry.verify = VerifyMark::Unknown;
             if (entry.folder)
                 continue;
-
-            entry.verify = VerifyMark::Skip;
-            for (const VerifyFileResult& result : report.files)
+            if (auto i = results.find(entry.name); i != results.end())
             {
-                if (result.name != entry.name)
-                    continue;
+                const auto& result = *i->second;
                 entry.actual_checksum = result.actual;
-                if (!result.checked)
-                    entry.verify = VerifyMark::Skip;
-                else
-                    entry.verify = result.ok ? VerifyMark::Pass : VerifyMark::Fail;
-                break;
+                entry.verify = !result.checked ? VerifyMark::Skip : result.ok ? VerifyMark::Pass : VerifyMark::Fail;
             }
         }
     }

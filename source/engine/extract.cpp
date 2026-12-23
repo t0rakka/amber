@@ -18,6 +18,15 @@ namespace amber
 
     namespace
     {
+        void checkMember(std::string name)
+        {
+            std::replace(name.begin(), name.end(), '\\', '/');
+            const std::filesystem::path path(name);
+            if (name.empty() || name.front() == '/' || path.has_root_path() ||
+                name.find('\0') != std::string::npos || std::find(path.begin(), path.end(), "..") != path.end())
+                MANGO_EXCEPTION("Invalid archive member: {}", name);
+        }
+
         // Forwards the events from the archive reader to the UI
         class ProgressObserver : public hbs::ReadObserver
         {
@@ -30,7 +39,7 @@ namespace amber
 
             void onUpdate(u64 bytes, u64 total_bytes) override
             {
-                m_progress.setExtract(bytes, total_bytes, m_blocks_done, m_archive.blocks.size());
+                m_progress.setExtract(bytes, total_bytes);
                 m_progress.setUtilization(ThreadPool::getInstance().utilization());
             }
 
@@ -49,7 +58,6 @@ namespace amber
             void onBlock(size_t block) override
             {
                 const hbs::Block& info = m_archive.blocks[block];
-                ++m_blocks_done;
                 m_progress.completeBlock(block, info.uncompressed, info.compressed, BlockState::Done);
             }
 
@@ -64,7 +72,6 @@ namespace amber
 
             const hbs::Archive& m_archive;
             Progress& m_progress;
-            std::atomic<size_t> m_blocks_done { 0 };
         };
 
         VerifyReport makeReport(const hbs::Archive& archive, const hbs::ReadResult& result)
@@ -124,7 +131,6 @@ namespace amber
                 view.compressed = block.compressed;
                 view.state = BlockState::Pending;
                 view.kind = block.method == Compressor::NONE ? BlockKind::StoreRaw : BlockKind::Large;
-                view.title = fmt::format("block {}", views.size());
                 views.push_back(std::move(view));
             }
             progress.setLayout(std::move(views), {}, 0, 0, 0, 0, 0);
@@ -133,6 +139,8 @@ namespace amber
             u64 folders = 0;
             for (const auto& file : archive.files)
             {
+                if (extract)
+                    checkMember(file.filename);
                 bytes += file.size;
                 folders += file.segments.empty();
             }
@@ -209,6 +217,8 @@ namespace amber
             u64 folder_count = 0;
             for (const auto& entry : entries)
             {
+                if (extract)
+                    checkMember(entry.name);
                 if (entry.folder)
                     ++folder_count;
                 else
@@ -240,6 +250,8 @@ namespace amber
 
                 File file(root, entry.name);
                 ConstMemory memory = file;
+                if (memory.size != entry.size)
+                    MANGO_EXCEPTION("Incomplete file: {}", entry.name);
 
                 if (extract)
                 {
@@ -248,7 +260,8 @@ namespace amber
                     if (!folder.empty())
                         std::filesystem::create_directories(folder);
                     OutputFileStream output(pathname);
-                    output.write(memory.address, memory.size);
+                    if (memory.size)
+                        output.write(memory.address, memory.size);
                 }
 
                 VerifyFileResult result;
@@ -257,7 +270,7 @@ namespace amber
                 result.size = entry.size;
                 if (check_checksums && entry.checksum)
                 {
-                    result.actual = crc32c(0, memory);
+                    result.actual = crc32(0, memory);
                     result.checked = true;
                     result.ok = result.actual == entry.checksum;
                     ++report.checked;
@@ -272,7 +285,7 @@ namespace amber
                 report.files.push_back(std::move(result));
 
                 done += entry.size;
-                progress.setExtract(done, total_bytes, 0, 0);
+                progress.setExtract(done, total_bytes);
             }
 
             report.passed = report.errors == 0;
@@ -300,14 +313,7 @@ namespace amber
         {
             processGeneric(stripContainerSlash(archive), dest, true, verify, progress);
         }
-        const auto snap = progress.snapshot();
-        if (verify && snap.verify.ran && !snap.verify.passed)
-        {
-            progress.finish(Phase::Failed, fmt::format("Extracted with {} checksum error{}",
-                snap.verify.errors, snap.verify.errors == 1 ? "" : "s"));
-            return;
-        }
-        progress.finish(Phase::Done, fmt::format("Extracted to {}", dest));
+        progress.finishRead(true, dest);
     }
 
     void verifyArchive(const std::string& archive, Progress& progress)
@@ -322,15 +328,6 @@ namespace amber
         {
             processGeneric(stripContainerSlash(archive), {}, false, true, progress);
         }
-        const auto snap = progress.snapshot();
-        if (snap.verify.passed)
-        {
-            progress.finish(Phase::Done, fmt::format("Verified {} files", snap.verify.checked));
-        }
-        else
-        {
-            progress.finish(Phase::Failed, fmt::format("Verification failed ({} error{})",
-                snap.verify.errors, snap.verify.errors == 1 ? "" : "s"));
-        }
+        progress.finishRead(false, {});
     }
 }

@@ -43,7 +43,7 @@ namespace amber
                 return {};
 
             std::error_code error;
-            if (std::filesystem::is_regular_file(cleaned, error) || std::filesystem::exists(cleaned, error))
+            if (std::filesystem::is_regular_file(cleaned, error))
                 return cleaned;
             return {};
         }
@@ -68,6 +68,26 @@ namespace amber
             if (inputs.size() == 1)
                 return (parent / (first.stem().string() + ".hbs")).string();
             return (parent / "result.hbs").string();
+        }
+
+        std::string availablePath(const std::string& name, bool archive)
+        {
+            namespace fs = std::filesystem;
+            const fs::path path(name);
+            const auto base = archive ? path.stem() : path.filename();
+            auto candidate = path;
+            auto occupied = [](const fs::path& file)
+            {
+                std::error_code ec;
+                return fs::exists(fs::symlink_status(file, ec));
+            };
+            for (int n = 2; occupied(candidate) || (archive && occupied(candidate.string() + ".partial")); ++n)
+            {
+                candidate = path.parent_path() / (base.string() + fmt::format(" ({})", n));
+                if (archive)
+                    candidate += path.extension();
+            }
+            return candidate.string();
         }
 
         std::string defaultExtractPath(const std::string& archive)
@@ -132,6 +152,10 @@ namespace amber
         if (paths.empty() || m_job.running() || m_scan_running)
             return;
 
+        m_result = {};
+        m_archive = {};
+        m_status.clear();
+        m_list_bar = {};
         // A running job already returned above. Extra drop entries that are
         // only the container's folder alias are ignored once an archive opens.
 
@@ -183,6 +207,10 @@ namespace amber
             {
                 m_scan_error = e.what();
             }
+            catch (const std::exception& e)
+            {
+                m_scan_error = e.what();
+            }
             m_scan_running = false;
         });
         requestRedraw();
@@ -194,7 +222,7 @@ namespace amber
             m_scan_thread.join();
 
         m_inputs = std::move(inputs);
-        m_output = defaultArchivePath(m_inputs);
+        m_output = availablePath(defaultArchivePath(m_inputs), true);
         m_options = applyIntent(Intent::Balanced, {});
         auto it = std::find(m_methods.begin(), m_methods.end(), m_options.method);
         m_method_index = it == m_methods.end() ? 0 : int(it - m_methods.begin());
@@ -218,6 +246,10 @@ namespace amber
                 });
             }
             catch (Exception& e)
+            {
+                m_scan_error = e.what();
+            }
+            catch (const std::exception& e)
             {
                 m_scan_error = e.what();
             }
@@ -245,16 +277,14 @@ namespace amber
         if (m_scan_is_archive)
         {
             m_archive = std::move(m_scan_archive);
-            m_verify = {};
+            m_output = availablePath(defaultExtractPath(m_archive.path), false);
             m_list_offset = 0;
             m_mode = Mode::Decompress;
             m_screen = Screen::Decompress;
-            m_status = fmt::format("{} files, {}", m_archive.files, formatBytes(m_archive.uncompressed_bytes));
         }
         else
         {
             m_scan = m_scan_result;
-            m_status = fmt::format("{} files, {} to compress", m_scan.files, formatBytes(m_scan.bytes));
             m_screen = Screen::CompressDialog;
         }
     }
@@ -270,9 +300,11 @@ namespace amber
             return;
         if (m_method_index >= 0 && m_method_index < int(m_methods.size()))
             m_options.method = m_methods[size_t(m_method_index)];
+        m_output = availablePath(defaultArchivePath(m_inputs), true);
         m_job.startCompress(m_inputs, m_output, m_options);
         m_job_kind = JobKind::Compress;
         m_mode = Mode::Compress;
+        m_result = {};
         m_screen = Screen::Working;
         requestRedraw();
     }
@@ -281,9 +313,11 @@ namespace amber
     {
         if (m_archive.path.empty())
             return;
-        m_job.startExtract(m_archive.path, defaultExtractPath(m_archive.path), true);
+        m_output = availablePath(defaultExtractPath(m_archive.path), false);
+        m_job.startExtract(m_archive.path, m_output, true);
         m_job_kind = JobKind::Extract;
         m_mode = Mode::Decompress;
+        m_result = {};
         m_screen = Screen::Working;
         requestRedraw();
     }
@@ -295,29 +329,42 @@ namespace amber
         m_job.startVerify(m_archive.path);
         m_job_kind = JobKind::Verify;
         m_mode = Mode::Decompress;
-        m_verify = {};
+        m_result = {};
         m_screen = Screen::Working;
         requestRedraw();
     }
 
     void App::settleJob()
     {
-        if (m_job.running() || m_screen != Screen::Working)
+        if (m_screen != Screen::Working || m_job.running())
             return;
 
-        auto snap = m_job.snapshot();
-        if (snap.phase != Phase::Done && snap.phase != Phase::Failed && snap.phase != Phase::Cancelled)
-            return;
-
-        if (m_job_kind == JobKind::Verify || m_job_kind == JobKind::Extract)
+        m_result = m_job.progress().takeResult();
+        // Keep only summary data once the live visualization has stopped.
+        m_result.blocks = std::vector<BlockView>();
+        m_result.small_fills = std::vector<SmallFill>();
+        if (m_job_kind != JobKind::Compress)
         {
-            m_verify = snap.verify;
-            if (m_verify.ran)
-                applyVerifyReport(m_archive, m_verify);
-            m_status = snap.message.empty() ? snap.error : snap.message;
-            m_screen = Screen::Decompress;
-            m_mode = Mode::Decompress;
+            applyVerifyReport(m_archive, m_result.verify);
+            m_result.verify.files = std::vector<VerifyFileResult>();
         }
+        m_screen = Screen::Report;
+    }
+
+    void App::dismissReport()
+    {
+        if (m_job_kind == JobKind::Compress)
+        {
+            m_result = {};
+            m_mode = Mode::None;
+            m_screen = Screen::Idle;
+        }
+        else
+        {
+            m_output = availablePath(defaultExtractPath(m_archive.path), false);
+            m_screen = Screen::Decompress;
+        }
+        requestRedraw();
     }
 
     void App::onMouseMove(int x, int y)
@@ -385,26 +432,34 @@ namespace amber
                         m_method_index = int(i);
                         m_options.method = m_methods[i];
                         if (m_options.method == "none")
-                            m_options.store_threshold = 0;
+                            m_options = applyIntent(Intent::StoreOnly, m_options);
+                        else if (!m_options.store_threshold)
+                        {
+                            const auto method = m_options.method;
+                            m_options = applyIntent(Intent::Balanced, m_options);
+                            m_options.method = method;
+                        }
                         requestRedraw();
                         return;
                     }
                 }
-                if (m_level_minus.contains(x, y))
+                if (m_options.store_threshold && m_level_minus.contains(x, y))
                 {
                     m_options.level = std::max(0, m_options.level - 1);
                     requestRedraw();
                     return;
                 }
-                if (m_level_plus.contains(x, y))
+                if (m_options.store_threshold && m_level_plus.contains(x, y))
                 {
                     m_options.level = std::min(10, m_options.level + 1);
                     requestRedraw();
                     return;
                 }
-                if (m_store_toggle.contains(x, y))
+                if (m_options.store_threshold && m_store_toggle.contains(x, y))
                 {
-                    m_options.store_threshold = m_options.store_threshold ? 0 : 95;
+                    // Mango reserves zero for storing every block uncompressed.
+                    m_options.store_threshold = m_options.store_threshold < 100 ? 100 :
+                        (m_options.intent == Intent::SmallArchive ? 98 : 95);
                     requestRedraw();
                     return;
                 }
@@ -428,17 +483,11 @@ namespace amber
                     requestRedraw();
                     return;
                 }
-                if (m_close_btn.contains(x, y) && !m_job.running())
-                {
-                    settleJob();
-                    if (m_screen == Screen::Working)
-                    {
-                        m_screen = Screen::Idle;
-                        m_mode = Mode::None;
-                    }
-                    requestRedraw();
-                    return;
-                }
+            }
+            else if (m_screen == Screen::Report && m_close_btn.contains(x, y))
+            {
+                dismissReport();
+                return;
             }
             else if (m_screen == Screen::Decompress)
             {
@@ -464,13 +513,32 @@ namespace amber
         requestRedraw();
     }
 
+    void App::onKeyRelease(Keycode code)
+    {
+        if (m_actionKey == code)
+            m_actionKey = KEYCODE_NONE;
+    }
+
     void App::onKeyPress(Keycode code, u32 mask)
     {
         MANGO_UNREFERENCED(mask);
+        if (code == KEYCODE_RETURN || code == KEYCODE_ENTER || code == KEYCODE_ESC)
+        {
+            if (m_actionKey != KEYCODE_NONE)
+                return;
+            m_actionKey = code;
+        }
+        if (m_screen == Screen::Report && (code == KEYCODE_ESC || code == KEYCODE_RETURN || code == KEYCODE_ENTER))
+        {
+            dismissReport();
+            return;
+        }
         if (code == KEYCODE_ESC)
         {
             if (m_job.running())
                 m_job.cancel();
+            else if (m_screen == Screen::Working || m_screen == Screen::Scanning)
+                return;
             else if (m_screen != Screen::Idle)
             {
                 m_screen = Screen::Idle;
@@ -480,11 +548,11 @@ namespace amber
             else
                 m_window.requestQuit();
         }
-        else if (code == KEYCODE_RETURN && m_screen == Screen::CompressDialog)
+        else if ((code == KEYCODE_RETURN || code == KEYCODE_ENTER) && m_screen == Screen::CompressDialog)
         {
             beginCompress();
         }
-        else if (code == KEYCODE_RETURN && m_screen == Screen::Decompress)
+        else if ((code == KEYCODE_RETURN || code == KEYCODE_ENTER) && m_screen == Screen::Decompress)
         {
             beginExtract();
         }
@@ -517,43 +585,20 @@ namespace amber
 
         m_loop_running = true;
 
-        if (m_scan_running)
-        {
-            m_screen = Screen::Scanning;
-            m_window.setTitle("Amber — scanning");
+        settleScan();
+        settleJob();
+        if (m_screen == Screen::Scanning || m_screen == Screen::Working)
             m_window.requestFrameIn(1.0 / 30.0);
-        }
-        else if (m_screen == Screen::Scanning)
-        {
-            settleScan();
-        }
 
-        if (m_job.running())
+        switch (m_screen)
         {
-            m_screen = Screen::Working;
-            m_window.setTitle(m_mode == Mode::Decompress ? "Amber — decompress" : "Amber — compress");
-            m_window.requestFrameIn(1.0 / 30.0);
-        }
-        else
-        {
-            settleJob();
-            auto snap = m_job.snapshot();
-            if (m_screen == Screen::Working && (snap.phase == Phase::Done || snap.phase == Phase::Failed || snap.phase == Phase::Cancelled))
-            {
-                m_window.setTitle(fmt::format("Amber — {}", phaseName(snap.phase)));
-            }
-            else if (m_screen == Screen::Decompress)
-            {
-                m_window.setTitle(fmt::format("Amber — {}", m_archive.path));
-            }
-            else if (m_screen == Screen::CompressDialog)
-            {
-                m_window.setTitle("Amber — compress");
-            }
-            else
-            {
-                m_window.setTitle("Amber");
-            }
+            case Screen::Scanning: m_window.setTitle("Amber — scanning"); break;
+            case Screen::Working: m_window.setTitle(m_job_kind == JobKind::Verify ? "Amber — verify" :
+                m_mode == Mode::Decompress ? "Amber — decompress" : "Amber — compress"); break;
+            case Screen::Report: m_window.setTitle(fmt::format("Amber — {}", phaseName(m_result.phase))); break;
+            case Screen::Decompress: m_window.setTitle(fmt::format("Amber — {}", m_archive.path)); break;
+            case Screen::CompressDialog: m_window.setTitle("Amber — compress"); break;
+            case Screen::Idle: m_window.setTitle("Amber"); break;
         }
 
         if (!m_renderer.beginFrame())
@@ -600,6 +645,7 @@ namespace amber
             case Screen::Idle: drawIdle(ui, width, height); break;
             case Screen::Scanning: drawScanning(ui, width, height); break;
             case Screen::CompressDialog: drawDialog(ui, width, height); break;
+            case Screen::Report: drawReport(ui, width, height); break;
             case Screen::Working: drawWorking(ui, width, height, m_job.snapshot()); break;
             case Screen::Decompress: drawDecompress(ui, width, height); break;
         }
@@ -609,18 +655,22 @@ namespace amber
     {
         const auto& c = ui.colors;
         auto px = [&](int n) { return ui.px(n); };
-        ui.canvas.draw({ 0, 0, width, px(48) }, c.panel);
-        ui.label(px(18), px(24), "AMBER", c.yellow, 16);
-        ui.label(px(92), px(24), "HBS archive tool", c.muted, 13);
+        // Fill a typical window with the 3:2 photograph. Limit cropping
+        // on ultrawide and portrait displays to keep the cubes in view.
+        ui.canvas.draw({0, 0, width, height}, iris::Color(0.002f, 0.002f, 0.003f, 1));
+        const int artWidth = std::min(std::max(width, height * 3 / 2), std::min(width * 5 / 4, height * 9 / 5));
+        const int artHeight = artWidth * 2 / 3;
+        ui.canvas.icon({(width - artWidth) / 2, (height - artHeight) / 2, artWidth, artHeight}, 0);
 
-        m_drop = { px(40), px(90), width - px(80), height - px(150) };
-        ui.canvas.draw(m_drop, ui.hot(m_drop) ? c.hover : c.panel, std::max(1, px(1)));
-        ui.label(width / 2, height / 2 - px(28), "Drop files to compress, or an archive to decompress", c.white, 18, true);
-        ui.label(width / 2, height / 2 + px(4), "Compress mode writes HBS archives", c.muted, 13, true);
-        ui.label(width / 2, height / 2 + px(24), "Decompress mode inspects, verifies, and extracts", c.muted, 13, true);
-
+        const int w = std::min(px(480), width - px(24));
+        const int h = px(m_status.empty() ? 82 : 110);
+        m_drop = {(width - w) / 2, std::max(0, height - h - std::min(px(38), height / 20)), w, h};
+        ui.canvas.draw(m_drop, iris::Color(0, 0, 0, 0.84f));
+        ui.label(width / 2, m_drop.y + px(22), "AMBER", c.yellow, 16, true);
+        ui.label(width / 2, m_drop.y + px(46), "Drop files or folders to compress", c.white, 15, true);
+        ui.label(width / 2, m_drop.y + px(65), "Drop an archive to inspect, verify or extract", c.muted, 13, true);
         if (!m_status.empty())
-            ui.label(px(40), height - px(36), m_status, c.muted, 12);
+            ui.caption({m_drop.x + px(12), m_drop.y + px(80), w - px(24), px(22)}, m_status, c.yellow, 12);
     }
 
     void App::drawDialog(iris::Widgets& ui, int width, int height)
@@ -633,7 +683,7 @@ namespace amber
         int y = px(68);
         ui.label(px(24), y, "Inputs", c.muted, 12);
         y += px(22);
-        const size_t show = std::min(m_inputs.size(), size_t(4));
+        const size_t show = std::min(m_inputs.size(), size_t(std::clamp((height - px(530)) / px(20), 0, 4)));
         for (size_t i = 0; i < show; ++i)
         {
             ui.caption({ px(24), y, width - px(48), px(20) }, m_inputs[i], c.white, 13);
@@ -653,16 +703,19 @@ namespace amber
 
         ui.label(px(24), y, "Intent", c.muted, 12);
         y += px(22);
+        const auto preset = applyIntent(m_options.intent, {});
+        const bool custom = preset.method != m_options.method || preset.level != m_options.level ||
+                            preset.store_threshold != m_options.store_threshold;
         m_intent_btns.assign(4, {});
         const char* intents[] = { "Balanced", "Fast extract", "Small archive", "Store only" };
         const int intent_w = (width - px(48) - px(18)) / 4;
         for (int i = 0; i < 4; ++i)
         {
             m_intent_btns[size_t(i)] = { px(24) + i * (intent_w + px(6)), y, intent_w, px(32) };
-            ui.button(m_intent_btns[size_t(i)], intents[i], int(m_options.intent) == i, true, 12);
+            ui.button(m_intent_btns[size_t(i)], intents[i], !custom && int(m_options.intent) == i, true, 12);
         }
         y += px(40);
-        ui.label(px(24), y, intentHint(m_options.intent), c.muted, 12);
+        ui.label(px(24), y, custom ? "Custom settings" : intentHint(m_options.intent), c.muted, 12);
         y += px(28);
 
         ui.label(px(24), y, "Method", c.muted, 12);
@@ -687,12 +740,15 @@ namespace amber
         ui.label(px(24), y + px(12), "Level", c.muted, 12);
         m_level_minus = { px(80), y, px(32), px(28) };
         m_level_plus = { px(160), y, px(32), px(28) };
-        ui.button(m_level_minus, "−", false, m_options.level > 0, 14);
+        ui.button(m_level_minus, "−", false, m_options.store_threshold && m_options.level > 0, 14);
         ui.label(px(128), y + px(14), fmt::format("{}", m_options.level), c.white, 14, true);
-        ui.button(m_level_plus, "+", false, m_options.level < 10, 14);
+        ui.button(m_level_plus, "+", false, m_options.store_threshold && m_options.level < 10, 14);
 
         m_store_toggle = { px(220), y, px(220), px(28) };
-        ui.toggle(m_store_toggle, "Keep poorly compressed raw", m_options.store_threshold > 0);
+        if (m_options.store_threshold)
+            ui.toggle(m_store_toggle, "Keep poorly compressed raw", m_options.store_threshold < 100);
+        else
+            ui.caption(m_store_toggle, "Compression disabled", c.muted, 12);
         y += px(52);
 
         m_compress_btn = { px(24), height - px(64), px(160), px(36) };
@@ -707,155 +763,140 @@ namespace amber
         const auto& c = ui.colors;
         auto px = [&](int n) { return ui.px(n); };
 
-        drawHeader(ui, width, m_mode == Mode::Decompress ? "DECOMPRESS" : "COMPRESS",
-            snap.archive.empty() ? phaseName(snap.phase) : snap.archive);
+        const bool compress = m_job_kind == JobKind::Compress;
+        drawHeader(ui, width, compress ? "COMPRESS" : m_job_kind == JobKind::Verify ? "VERIFY" : "DECOMPRESS", snap.archive);
+        const int left = px(20);
+        const int w = width - 2 * left;
+        const int bottom = height - px(64);
+        const bool cancelling = m_job.progress().cancelled();
+        ui.caption({left, px(58), w, px(26)}, cancelling ? "Cancelling…" : snap.message, c.white, 14);
+        drawBar(ui, {left, px(92), w - px(80), px(18)}, float(snap.fraction), c.yellow);
+        ui.label(width - px(52), px(101), fmt::format("{:.1f}%", snap.fraction * 100), c.white, 12, true);
 
-        int y = px(60);
-        ui.label(px(20), y, snap.message.empty() ? phaseName(snap.phase) : snap.message, c.white, 14);
-        y += px(22);
-
-        const float fraction = float(snap.fraction);
-        drawBar(ui, { px(20), y, width - px(40), px(22) }, fraction, c.yellow);
-        ui.label(width - px(28), y + px(11), fmt::format("{:.1f}%", fraction * 100.0f), c.ink, 12, true);
-        y += px(30);
-
-        const float ratio = snap.bytes_done ? float(std::min(1.0, snap.ratio)) : 0.0f;
-        ui.label(px(20), y, "Ratio", c.muted, 11);
-        drawBar(ui, { px(70), y - px(8), width - px(200), px(16) }, ratio == 0 ? 0 : std::min(1.0f, ratio), c.mint);
-        ui.label(width - px(20), y, snap.bytes_done ? fmt::format("{:.1f}%", snap.ratio * 100.0) : "—", c.white, 12, true);
-        y += px(24);
-
-        const int stats_h = px(92);
-        ui.canvas.draw({ px(16), y, width - px(32), stats_h }, c.panel);
-        const int col = (width - px(48)) / 4;
-        auto stat = [&](int column, int row, const char* name, const std::string& value)
+        int y = px(124);
+        auto line = [&](const std::string& text)
         {
-            const int sx = px(28) + column * col;
-            const int sy = y + px(16) + row * px(36);
-            ui.label(sx, sy, name, c.muted, 11);
-            ui.label(sx, sy + px(16), value, c.white, 13);
+            if (y + px(26) <= bottom)
+                ui.caption({left, y, w, px(26)}, text, c.white, 13);
+            y += px(26);
         };
-        stat(0, 0, "Input", formatBytes(snap.bytes_in));
-        stat(1, 0, "Output", formatBytes(snap.bytes_out));
-        stat(2, 0, "Ratio", snap.bytes_in ? fmt::format("{:.1f}%", snap.bytes_out * 100.0 / snap.bytes_in) : "—");
-        stat(3, 0, "Time", formatDuration(m_job.running() ? snap.elapsed_ms : (snap.compress_ms ? snap.compress_ms : snap.elapsed_ms)));
-        stat(0, 1, "Files", fmt::format("{}", snap.files));
-        stat(1, 1, "Blocks", fmt::format("{} / {}", snap.blocks_done, snap.blocks_total));
-        stat(2, 1, m_job.running() ? "ETA" : "Speed",
-            m_job.running()
-                ? (snap.eta_s > 0 ? formatDuration(u64(snap.eta_s * 1000.0)) : "—")
-                : fmt::format("{:.1f} MB/s", snap.speed_mbs));
-        stat(3, 1, "Method", snap.method.empty() ? "—" : fmt::format("{}-{}", snap.method, snap.level));
-        y += stats_h + px(12);
+        line(fmt::format("{} / {}    ·    {} files    ·    {} / {} blocks",
+            formatBytes(snap.bytes_done), formatBytes(snap.bytes_in), snap.files, snap.blocks_done, snap.blocks_total));
+        line(fmt::format("Elapsed  {}    ·    Average  {:.1f} MiB/s    ·    ETA  {}",
+            formatDuration(snap.elapsed_ms), snap.speed_mbs,
+            snap.eta_s > 0 ? formatDuration(u64(snap.eta_s * 1000)) : "—"));
+        if (compress)
+            line(fmt::format("{}    ·    Output  {}    ·    Ratio  {}", snap.method, formatBytes(snap.bytes_out),
+                snap.bytes_done ? fmt::format("{:.1f}%", snap.ratio * 100) : "—"));
 
-        ui.label(px(20), y, "Workers", c.muted, 11);
-        y += px(16);
-        const int worker_h = px(22);
-        const size_t workers = std::max(snap.worker_views.size(), snap.utilization.size());
-        for (size_t i = 0; i < workers; ++i)
+        if (w > 0 && !snap.worker_views.empty() && y + px(64) <= bottom)
         {
-            const bool busy = i < snap.worker_views.size() && snap.worker_views[i].busy;
-            const float util = i < snap.utilization.size() ? snap.utilization[i]
-                : (i < snap.worker_views.size() ? snap.worker_views[i].utilization : 0);
-            Rect row { px(20), y, width - px(40), worker_h };
-            ui.canvas.draw(row, c.idle);
-            const int fill = int((row.w - 2) * std::clamp(busy ? std::max(util, 0.15f) : util, 0.0f, 1.0f));
-            if (fill > 0)
-                ui.canvas.draw({ row.x + 1, row.y + 1, fill, row.h - 2 }, busy ? c.yellow : c.quiet);
-            std::string label = fmt::format("W{}", i);
-            if (busy)
+            const size_t count = snap.worker_views.size();
+            const auto busy = std::count_if(snap.worker_views.begin(), snap.worker_views.end(),
+                [](const WorkerView& worker) { return worker.busy; });
+            line(fmt::format("Active tasks    {} / {}", busy, count));
+            for (size_t i = 0; i < count; ++i)
             {
-                const auto& worker = snap.worker_views[i];
-                label += fmt::format("  block {}  {}", worker.block_index, worker.label);
+                const int x = int(i * w / count);
+                const int end = int((i + 1) * w / count);
+                ui.canvas.draw({left + x, y, std::max(1, end - x - 1), px(15)},
+                    snap.worker_views[i].busy ? c.yellow : c.idle);
             }
-            else
-            {
-                label += "  idle";
-            }
-            ui.caption({ row.x + px(8), row.y, row.w - px(16), row.h }, label, busy ? c.ink : c.muted, 11);
-            y += worker_h + px(3);
-            if (y > height - px(220))
-                break;
+            y += px(30);
         }
 
-        y += px(8);
-        ui.label(px(20), y, "Blocks", c.muted, 11);
-        y += px(16);
-        const int map_h = std::max(px(48), std::min(px(120), height - y - px(150)));
-        Rect map { px(20), y, width - px(40), map_h };
-        ui.canvas.draw(map, c.panel);
-        if (!snap.blocks.empty())
+        if (w > 0 && !snap.blocks.empty() && y + px(80) <= bottom)
         {
-            const int gap = 1;
-            const int count = int(snap.blocks.size());
-            const int cols = std::max(1, int(std::ceil(std::sqrt(double(count) * map.w / std::max(1, map.h)))));
-            const int rows = std::max(1, (count + cols - 1) / cols);
-            const int cw = std::max(2, (map.w - gap) / cols);
-            const int ch = std::max(2, (map.h - gap) / rows);
-            for (int i = 0; i < count; ++i)
+            line("Blocks");
+            const int h = std::min(px(130), bottom - y - px(10));
+            // Group adjacent blocks once individual cells would be too small.
+            const size_t count = snap.blocks.size();
+            const int cols = std::max(1, std::min(w / px(5), int(std::ceil(std::sqrt(double(count) * w / h)))));
+            const int rows = std::max(1, std::min(h / px(5), int((count + cols - 1) / cols)));
+            const size_t cells = std::min(count, size_t(cols * rows));
+            for (size_t i = 0; i < cells; ++i)
             {
-                const int cx = map.x + (i % cols) * cw;
-                const int cy = map.y + (i / cols) * ch;
-                ui.canvas.draw({ cx + 1, cy + 1, std::max(1, cw - 1), std::max(1, ch - 1) },
-                    blockColor(c, snap.blocks[size_t(i)]));
+                const int x = int(i % cols) * w / cols;
+                const int top = int(i / cols) * h / rows;
+                ui.canvas.draw({left + x, y + top, std::max(1, w / cols - 1), std::max(1, h / rows - 1)},
+                    blockColor(c, snap.blocks[i * count / cells]));
+            }
+            y += h + px(10);
+        }
+
+        if (!snap.small_fills.empty() && y + px(48) <= bottom)
+        {
+            line(fmt::format("{} small files in {} blocks", snap.small_files, snap.small_fills.size()));
+            for (const auto& fill : snap.small_fills)
+            {
+                if (y + px(20) > bottom)
+                    break;
+                drawBar(ui, {left, y, w - px(166), px(14)}, fill.capacity ? float(fill.bytes) / fill.capacity : 0,
+                    blockColor(c, snap.blocks[fill.block_index]));
+                ui.caption({width - px(170), y, px(150), px(14)},
+                    fmt::format("{} files  {}", fill.files, formatBytes(fill.bytes)), c.muted, 11);
+                y += px(20);
             }
         }
-        y += map_h + px(10);
 
-        ui.label(px(20), y, fmt::format("Small-file blocks  {} files  {}", snap.small_files, formatBytes(snap.small_file_bytes)), c.muted, 11);
-        y += px(16);
-        const int fill_h = px(14);
-        const size_t fills = std::min(snap.small_fills.size(), size_t(12));
-        if (fills == 0)
+        m_cancel_btn = {width - px(140), height - px(48), px(120), px(32)};
+        ui.button(m_cancel_btn, "Cancel", false, !cancelling, 13);
+    }
+
+    void App::drawReport(iris::Widgets& ui, int width, int height)
+    {
+        const auto& c = ui.colors;
+        auto px = [&](int n) { return ui.px(n); };
+        const auto& r = m_result;
+        const bool compress = m_job_kind == JobKind::Compress;
+        const bool extract = m_job_kind == JobKind::Extract;
+        const bool success = r.phase == Phase::Done;
+        const char* action = compress ? "Compression" : extract ? "Extraction" : "Verification";
+        const char* outcome = !success ? (r.phase == Phase::Cancelled ? "cancelled" : "failed") :
+            !compress && !extract && !r.verify.checked ? "unavailable" : "complete";
+        drawHeader(ui, width, "REPORT", r.archive);
+        const int left = px(20);
+        const int w = width - 2 * left;
+        const auto accent = !success || (!compress && !extract && !r.verify.checked) ? c.yellow : c.mint;
+        ui.caption({left, px(64), w, px(32)}, fmt::format("{} {}", action, outcome), accent, 18);
+        int y = px(108);
+        auto row = [&](const char* name, const std::string& value)
         {
-            ui.label(px(20), y + px(6), "No fused small-file blocks", c.quiet, 12);
-            y += px(20);
-        }
-        for (size_t i = 0; i < fills; ++i)
+            const int h = px(32);
+            if (y + h > height - px(60))
+                return;
+            ui.canvas.draw({left, y, w, h - 1}, c.panel);
+            ui.caption({left + px(10), y, px(114), h}, name, c.muted, 12);
+            ui.caption({left + px(130), y, w - px(140), h}, value, c.white, 13);
+            y += h;
+        };
+
+        if (!success || (!compress && !extract && !r.verify.checked))
+            row("Status", r.message);
+        if (extract || compress)
+            row("Destination", m_output);
+        if (r.verify.ran)
+            row("Checksums", fmt::format("{} passed    {} failed    {} skipped",
+                r.verify.checked - r.verify.errors, r.verify.errors, r.verify.skipped));
+        row("Contents", fmt::format("{} files    {} folders    {}", r.files, r.folders, formatBytes(r.bytes_in)));
+        row("Processed", formatBytes(r.bytes_done));
+        row("Elapsed", formatDuration(r.elapsed_ms));
+        row("Average", r.elapsed_ms ? fmt::format("{:.1f} MiB/s", r.bytes_done * 1000.0 / (1048576 * double(r.elapsed_ms))) : "—");
+        if (compress)
         {
-            const SmallFill& fill = snap.small_fills[i];
-            const float portion = fill.capacity ? float(fill.bytes) / float(fill.capacity) : 0;
-            Rect bar { px(20), y, width - px(160), fill_h };
-            BlockView dummy;
-            dummy.state = fill.state;
-            drawBar(ui, bar, portion, blockColor(c, dummy));
-            ui.label(width - px(20), y + fill_h / 2,
-                fmt::format("{} files  {}", fill.files, formatBytes(fill.bytes)), c.muted, 11, true);
-            y += fill_h + px(4);
+            if (success)
+            {
+                row("Archive", formatBytes(r.bytes_out));
+                if (r.bytes_in)
+                    row("Size ratio", fmt::format("{:.1f}% of original", 100.0 * r.bytes_out / r.bytes_in));
+            }
+            row("Method", r.method == "none" ? "Store only" : fmt::format("{}    level {}", r.method, r.level));
+            row("Timing", fmt::format("Scan  {}    Write  {}", formatDuration(r.scan_ms), formatDuration(r.compress_ms)));
         }
-        if (snap.small_fills.size() > fills)
-        {
-            ui.label(px(20), y, fmt::format("+ {} more small-file blocks", snap.small_fills.size() - fills), c.quiet, 11);
-            y += px(16);
-        }
-
-        y = height - px(96);
-        ui.label(px(20), y, fmt::format("ratio {:.1f}%    blocks {}    input {}    output {}",
-            snap.bytes_in ? snap.bytes_out * 100.0 / snap.bytes_in : 0.0,
-            snap.blocks_total,
-            formatBytes(snap.bytes_in),
-            formatBytes(snap.bytes_out)),
-            c.white, 12);
-        y += px(18);
-        ui.label(px(20), y, fmt::format("large files {} → {} blocks    stored {} ({})    mmap files {}    merged {}    compressed {}",
-            snap.large_files, snap.large_file_blocks,
-            snap.stored_files, formatBytes(snap.stored_bytes),
-            snap.mmap_files, snap.merged_blocks, snap.compressed_blocks),
-            c.muted, 11);
-        y += px(18);
-        ui.label(px(20), y, fmt::format("scan {}   compress {}",
-            formatDuration(snap.scan_ms), formatDuration(snap.compress_ms)),
-            c.muted, 11);
-
-        m_cancel_btn = { width - px(140), height - px(48), px(120), px(32) };
-        m_close_btn = m_cancel_btn;
-        if (m_job.running())
-            ui.button(m_cancel_btn, "Cancel", false, true, 13);
-        else
-            ui.button(m_close_btn, snap.phase == Phase::Failed ? "Close" : "Done", true, true, 13);
-
-        if (snap.phase == Phase::Failed)
-            ui.caption({ px(20), height - px(44), width - px(180), px(24) }, snap.error, c.yellow, 12);
+        if (r.blocks_total)
+            row("Blocks", fmt::format("{} / {}", r.blocks_done, r.blocks_total));
+        m_close_btn = {width - px(170), height - px(48), px(150), px(32)};
+        ui.button(m_close_btn, compress ? "Done" : "Back to archive", true, true, 13);
     }
 
     void App::drawHeader(iris::Widgets& ui, int width, const char* mode, const std::string& detail)
@@ -918,25 +959,20 @@ namespace amber
 
         ui.label(px(20), y, "Ratio", c.muted, 11);
         drawBar(ui, { px(70), y - px(8), width - px(200), px(16) }, float(std::min(1.0, ratio)), c.mint);
-        ui.label(width - px(20), y, fmt::format("{:.1f}%", ratio * 100.0), c.white, 12, true);
+        ui.label(width - px(64), y, fmt::format("{:.1f}%", ratio * 100.0), c.white, 12, true);
         y += px(22);
 
-        if (m_verify.ran)
+        const auto& verification = m_result.verify;
+        if (verification.ran)
         {
             Rect banner { px(16), y, width - px(32), px(32) };
-            ui.canvas.draw(banner, m_verify.passed ? c.mint : fail);
-            ui.label(px(28), y + px(16),
-                m_verify.passed
-                    ? fmt::format("VERIFY PASSED   {} files checked   {} skipped", m_verify.checked, m_verify.skipped)
-                    : fmt::format("VERIFY FAILED   {} error{}   {} checked",
-                        m_verify.errors, m_verify.errors == 1 ? "" : "s", m_verify.checked),
-                c.ink, 13);
+            const bool checked = verification.checked != 0;
+            ui.canvas.draw(banner, !checked ? c.idle : verification.passed ? c.mint : fail);
+            ui.caption({px(28), y, width - px(56), px(32)},
+                fmt::format("Checksums    {} passed    {} failed    {} skipped",
+                    verification.checked - verification.errors, verification.errors, verification.skipped),
+                checked ? c.ink : c.white, 13);
             y += px(40);
-        }
-        else if (!m_status.empty() && m_status.find("Extracted") != std::string::npos)
-        {
-            ui.label(px(20), y + px(8), m_status, c.mint, 12);
-            y += px(22);
         }
 
         ui.label(px(20), y, m_archive.hbs ? "Block summary" : "Container", c.muted, 11);
@@ -946,7 +982,7 @@ namespace amber
             ui.label(px(20), y, "Per-file extract through the Mango container index", c.muted, 12);
             y += px(22);
         }
-        else         if (!m_archive.blocks_info.empty())
+        else if (!m_archive.blocks_info.empty())
         {
             Rect map { px(20), y, width - px(40), px(42) };
             ui.canvas.draw(map, c.panel);
@@ -969,7 +1005,7 @@ namespace amber
             y += px(50);
         }
 
-        if (m_archive.hbs)
+        if (m_archive.hbs && height - y > px(190))
         {
             ui.label(px(20), y, fmt::format("compressed {}   stored {}   fused {}   split files {}   empty {}",
                 m_archive.summary.compressed_blocks,
@@ -986,7 +1022,7 @@ namespace amber
             y += px(18);
         }
 
-        if (!m_archive.summary.methods.empty())
+        if (!m_archive.summary.methods.empty() && height - y > px(160))
         {
             std::string methods;
             for (size_t i = 0; i < m_archive.summary.methods.size(); ++i)
@@ -1005,7 +1041,8 @@ namespace amber
 
         const int row_h = px(22);
         Rect list { px(16), y, width - px(32), height - y - px(64) };
-        ui.canvas.draw(list, c.panel);
+        if (list.h > 0)
+            ui.canvas.draw(list, c.panel);
         const int visible = std::max(1, list.h / row_h);
         const int total = int(m_archive.entries.size());
         m_list_offset = std::clamp(m_list_offset, 0.0, double(std::max(0, total - visible)));
@@ -1033,22 +1070,27 @@ namespace amber
                 const std::string storage = entry.segments > 1 ? "split" : (entry.stored ? "store" : methodLabel(entry.method));
                 ui.label(row.x + row.w - px(176), row.y + row.h / 2, storage, c.muted, 11);
                 if (entry.verify == VerifyMark::Pass)
-                    ui.label(row.x + row.w - px(8), row.y + row.h / 2, "PASS", c.mint, 11, true);
+                    ui.label(row.x + row.w - px(52), row.y + row.h / 2, "PASS", c.mint, 11, true);
                 else if (entry.verify == VerifyMark::Fail)
-                    ui.label(row.x + row.w - px(8), row.y + row.h / 2,
+                    ui.label(row.x + row.w - px(52), row.y + row.h / 2,
                         fmt::format("FAIL {:08x}", entry.actual_checksum), fail, 11, true);
                 else
-                    ui.label(row.x + row.w - px(8), row.y + row.h / 2,
-                        fmt::format("{:08x}", entry.checksum), c.quiet, 11, true);
+                    ui.label(row.x + row.w - px(52), row.y + row.h / 2,
+                        entry.checksum ? fmt::format("{:08x}", entry.checksum) : "—", c.quiet, 11, true);
             }
         }
 
-        ui.scrollbar(m_list_bar, { list.x + list.w - px(8), list.y, px(6), list.h },
-                     m_list_offset, visible, std::max(0, total - visible));
+        if (list.h >= row_h)
+            ui.scrollbar(m_list_bar, { list.x + list.w - px(8), list.y, px(6), list.h },
+                         m_list_offset, visible, std::max(0, total - visible));
+        else
+            m_list_bar = {};
 
         m_extract_btn = { px(20), height - px(48), px(140), px(32) };
         m_verify_btn = { px(170), height - px(48), px(150), px(32) };
         m_close_btn = { px(330), height - px(48), px(100), px(32) };
+        if (width > px(550))
+            ui.caption({px(448), height - px(48), width - px(464), px(32)}, "To  " + m_output, c.muted, 12);
         ui.button(m_extract_btn, "Decompress", true, true, 13);
         ui.button(m_verify_btn, "Verify archive", false, true, 13);
         ui.button(m_close_btn, "Close", false, true, 13);

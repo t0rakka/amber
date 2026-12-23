@@ -67,6 +67,7 @@ namespace amber
         {
             if (m_app) m_app->onMouseClick(x, y, button, count);
         }
+        void onKeyRelease(Keycode code) override { if (m_app) m_app->onKeyRelease(code); }
         void onKeyPress(Keycode code, u32 mask) override { if (m_app) m_app->onKeyPress(code, mask); }
         void onDropFiles(const filesystem::FileIndex& index) override { if (m_app) m_app->onDropFiles(index); }
         void onResize(int width, int height) override { if (m_app) m_app->onResize(width, height); }

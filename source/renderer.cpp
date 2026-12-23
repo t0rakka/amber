@@ -136,7 +136,7 @@ namespace amber
                 m_impl->window.graphicsQueueFamilyIndex(),
                 *m_impl->allocator
             };
-            m_impl->widgets = std::make_unique<iris::Widgets>(device, assets::data(), theme::fontFile);
+            m_impl->widgets = std::make_unique<iris::Widgets>(device, assets::data(), theme::fontFile, theme::icons);
         }
 
         const bool hdr = isHDR(m_impl->window.swapchain().getSurfaceFormat());
