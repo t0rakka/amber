@@ -7,6 +7,7 @@
 #include "engine/inspect.hpp"
 #include "engine/job.hpp"
 #include "renderer.hpp"
+#include "audio/sound.hpp"
 
 #include <mango/window/window.hpp>
 #include <atomic>
@@ -75,6 +76,9 @@ namespace amber
         void settleJob();
         void dismissReport();
         void updateInstruments();
+        void updateSound();
+        void drawSound(iris::Widgets& ui, int width);
+        bool soundInput(MouseButton button, int count);
         void drawDial(iris::Widgets& ui);
         void drawReport(iris::Widgets& ui, int width, int height);
         void settleScan();
@@ -94,6 +98,11 @@ namespace amber
         Window& m_window;
         Renderer& m_renderer;
         Job m_job;
+        audio::Sound m_sound;
+        iris::Rect m_speaker {}, m_volume {};
+        bool m_volumeDrag = false;
+        bool m_soundKey = false;
+        u64 m_soundScan = 0;
         Mode m_mode = Mode::None;
         Screen m_screen = Screen::Idle;
         JobKind m_job_kind = JobKind::None;

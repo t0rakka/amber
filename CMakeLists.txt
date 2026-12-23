@@ -14,9 +14,25 @@ file(GLOB sources
     "source/*.hpp"
     "source/engine/*.cpp"
     "source/engine/*.hpp"
+    "source/audio/*.cpp"
+    "source/audio/*.hpp"
 )
 
 add_executable(amber WIN32 ${sources})
+
+if(APPLE)
+    target_link_libraries(amber PRIVATE "-framework AudioToolbox")
+elseif(WIN32)
+    target_link_libraries(amber PRIVATE winmm)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(ALSA QUIET)
+    if(ALSA_FOUND)
+        target_compile_definitions(amber PRIVATE AMBER_ALSA)
+        target_link_libraries(amber PRIVATE ALSA::ALSA)
+    else()
+        message(STATUS "ALSA development files unavailable, building Amber without sound")
+    endif()
+endif()
 
 target_include_directories(amber PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/source)
 

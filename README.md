@@ -30,6 +30,19 @@ Formats stored without recompression live in `source/engine/formats.hpp`.
 
 The archive reader and writer are a part of Mango (`mango/filesystem/hbs.hpp`), shared with `mango-compress` and `mango-decompress`. `source/engine/compress.cpp` and `extract.cpp` forward their progress to the UI.
 
+## Sound
+
+Click **FX OFF** in the top right or press **M** to enable sound. Drag the
+slider or scroll over the controls to set volume. Press **M** again to mute.
+Sound starts off each launch. Enabling it plays a short confirmation tone.
+
+The engine and turbine follow measured throughput, independent of dial range.
+Scanning, verification, completion, cancellation and errors have distinct cues.
+Amber synthesizes mono PCM at 48 kHz without recorded samples. The playback
+layer uses AudioToolbox on macOS, WinMM on Windows and ALSA on Linux.
+On Linux, install the ALSA development package before configuring for sound.
+Without it, Amber still builds and runs silently.
+
 ## Building
 
 Same layout as iFap: CMake presets, Ninja, installed Mango and Iris.

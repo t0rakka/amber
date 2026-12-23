@@ -373,6 +373,12 @@ namespace amber
     {
         m_mouse_x = x;
         m_mouse_y = y;
+        if (m_volumeDrag)
+        {
+            m_sound.setVolume(float(x - m_volume.x) / std::max(1, m_volume.w));
+            requestRedraw();
+            return;
+        }
         if (m_list_bar.held)
         {
             m_list_bar.input(iris::Scrollbar::Event::Move, x, y);
@@ -383,10 +389,14 @@ namespace amber
 
     void App::onMouseClick(int x, int y, MouseButton button, int count)
     {
-        MANGO_UNREFERENCED(count);
         m_mouse_x = x;
         m_mouse_y = y;
 
+        if (!m_list_bar.held && soundInput(button, count))
+        {
+            requestRedraw();
+            return;
+        }
         if (button == MOUSEBUTTON_WHEEL && m_screen == Screen::Decompress)
         {
             m_list_offset = std::max(0.0, m_list_offset - count / 40.0);
@@ -517,6 +527,8 @@ namespace amber
 
     void App::onKeyRelease(Keycode code)
     {
+        if (code == KEYCODE_M)
+            m_soundKey = false;
         if (m_actionKey == code)
             m_actionKey = KEYCODE_NONE;
     }
@@ -524,6 +536,17 @@ namespace amber
     void App::onKeyPress(Keycode code, u32 mask)
     {
         MANGO_UNREFERENCED(mask);
+        if (code == KEYCODE_M && !mask)
+        {
+            if (!m_soundKey)
+            {
+                m_soundKey = true;
+                m_volumeDrag = false;
+                m_sound.toggle();
+                requestRedraw();
+            }
+            return;
+        }
         if (code == KEYCODE_RETURN || code == KEYCODE_ENTER || code == KEYCODE_ESC)
         {
             if (m_actionKey != KEYCODE_NONE)
@@ -609,6 +632,7 @@ namespace amber
         if (m_screen == Screen::Working)
             m_result = m_job.snapshot();
         updateInstruments();
+        updateSound();
         if (!m_renderer.beginFrame(m_instruments))
             return;
 
@@ -657,6 +681,7 @@ namespace amber
             case Screen::Working: drawWorking(ui, width, height, m_result); break;
             case Screen::Decompress: drawDecompress(ui, width, height); break;
         }
+        drawSound(ui, width);
     }
 
     void App::drawIdle(iris::Widgets& ui, int width, int height)
@@ -835,7 +860,7 @@ namespace amber
             ui.canvas.draw({px(14+i*5),px(16+i*3),px(3),px(17-i*3)},c.yellow);
         ui.label(px(38), px(24), "AMBER", c.yellow, 16);
         ui.label(px(116), px(24), mode, theme::cyan, 12);
-        ui.caption({ px(228), px(12), width - px(248), px(24) }, detail, c.muted, 12);
+        ui.caption({ px(228), px(12), width - px(460), px(24) }, detail, c.muted, 12);
     }
 
     iris::Color App::archiveBlockColor(const iris::Palette& colors, const mango::filesystem::hbs::Block& block) const
