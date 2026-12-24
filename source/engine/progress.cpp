@@ -55,6 +55,37 @@ namespace amber
         return fmt::format("{}:{:04.1f}", minutes, remain);
     }
 
+    void Progress::cancel()
+    {
+        std::lock_guard lock(m_mutex);
+        m_cancel.store(true, std::memory_order_relaxed);
+        m_decision.notify_one();
+    }
+
+    void Progress::acceptChanges()
+    {
+        std::lock_guard lock(m_mutex);
+        if (m_state.changes && !cancelled())
+        {
+            m_state.accepted_changes = m_state.changes->size();
+            m_decision.notify_one();
+        }
+    }
+
+    bool Progress::reviewChanges(std::vector<std::string> changes)
+    {
+        std::unique_lock lock(m_mutex);
+        const auto start = mango::Time::ms();
+        m_state.changes = std::make_shared<const std::vector<std::string>>(std::move(changes));
+        m_state.elapsed_ms = start - m_started_ms;
+        m_frozen = true;
+        m_decision.wait(lock, [&] { return cancelled() || m_state.accepted_changes; });
+        m_state.changes.reset();
+        m_started_ms += mango::Time::ms() - start;
+        m_frozen = false;
+        return !cancelled();
+    }
+
     void Progress::reset()
     {
         std::lock_guard<std::mutex> lock(m_mutex);

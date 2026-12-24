@@ -27,7 +27,7 @@ namespace amber
     {
         auto& dial = m_instruments;
         dial = {};
-        if (m_screen == Screen::Idle)
+        if (m_screen == Screen::Idle || m_result.changes)
             return;
 
         const bool report = m_screen == Screen::Report;

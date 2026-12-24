@@ -268,7 +268,18 @@ namespace amber
         };
 
         ProgressObserver observer(progress);
-        const hbs::WriteResult result = hbs::writeArchive(archive, inputs, write_options, &observer);
+        auto review = [&](const std::vector<hbs::SourceChange>& changes)
+        {
+            std::vector<std::string> lines;
+            lines.reserve(changes.size());
+            for (const auto& change : changes)
+            {
+                const bool removed = change.kind == hbs::SourceChange::Kind::Removed;
+                lines.push_back(fmt::format("{}    {}", removed ? "Removed" : "Modified", change.filename));
+            }
+            return progress.reviewChanges(std::move(lines));
+        };
+        const hbs::WriteResult result = hbs::writeArchive(archive, inputs, write_options, &observer, review);
 
         progress.setTimes(result.gather_ms, result.write_ms);
         progress.setBytesOut(result.bytes_out);

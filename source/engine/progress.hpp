@@ -10,6 +10,8 @@
 #include <atomic>
 #include <array>
 #include <mutex>
+#include <condition_variable>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -87,6 +89,8 @@ namespace amber
         Phase phase = Phase::Idle;
         std::string message;
         std::string error;
+        std::shared_ptr<const std::vector<std::string>> changes;
+        size_t accepted_changes = 0;
         std::string archive;
         std::string method;
         int level = 6;
@@ -162,11 +166,14 @@ namespace amber
 
         ProgressSnapshot snapshot() const;
         bool cancelled() const { return m_cancel.load(std::memory_order_relaxed); }
-        void cancel() { m_cancel.store(true, std::memory_order_relaxed); }
+        void cancel();
+        bool reviewChanges(std::vector<std::string> changes);
+        void acceptChanges();
 
     private:
         mutable std::mutex m_mutex;
         ProgressSnapshot m_state;
+        std::condition_variable m_decision;
         std::vector<BlockView> m_blocks;
         std::vector<SmallFill> m_fills;
         void noteBlock(size_t index, BlockState state);

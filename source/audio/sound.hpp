@@ -13,7 +13,7 @@ namespace amber::audio
         bool unavailable() const { return failed; }
         float volume() const { return level; }
         void setVolume(float value);
-        void toggle();
+        void toggle(bool confirm = true);
         void update(Cue cue, float speed, float load);
 
     private:
@@ -26,6 +26,9 @@ namespace amber::audio
 
         // Only the audio consumer touches synth while output is open.
         std::atomic<uint32_t> controls {0};
+        // A directory may finish scanning before the next audio callback.
+        std::atomic<bool> scanPending {false};
+        EngineSounds bank;
         Synth synth;
         Output output; // stop callbacks before destroying their state
     };

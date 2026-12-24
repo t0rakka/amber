@@ -87,6 +87,7 @@ namespace amber
         void draw(iris::Widgets& ui, VkExtent2D extent);
         void drawIdle(iris::Widgets& ui, int width, int height);
         void drawDialog(iris::Widgets& ui, int width, int height);
+        void drawChanges(iris::Widgets& ui, int width, int height);
         void drawWorking(iris::Widgets& ui, int width, int height, const ProgressSnapshot& snap);
         void drawDecompress(iris::Widgets& ui, int width, int height);
         void drawScanning(iris::Widgets& ui, int width, int height);
@@ -147,6 +148,9 @@ namespace amber
         Instruments m_instruments {};
         double m_list_offset = 0;
         iris::Scrollbar m_list_bar;
+        size_t m_review_columns = 0;
+        std::vector<std::string> m_review_lines;
+        iris::Rect m_accept_btn {};
 
         iris::Rect m_drop {};
         iris::Rect m_compress_btn {};

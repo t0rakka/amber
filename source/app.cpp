@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <mango/core/string.hpp>
 #include <filesystem>
 #include <fmt/format.h>
 #include <mango/core/compress.hpp>
@@ -130,6 +132,7 @@ namespace amber
 
     void App::startup(std::string_view initial_path)
     {
+        m_sound.toggle(false);
         requestRedraw();
         if (!initial_path.empty())
             openPaths({ std::string(initial_path) });
@@ -192,6 +195,7 @@ namespace amber
         m_scan_running = true;
         m_mode = Mode::Decompress;
         m_screen = Screen::Scanning;
+        m_sound.update(audio::Cue::Scan, 0, .15f);
         m_scan_thread = std::thread([this, path = std::move(path)] ()
         {
             try
@@ -234,6 +238,7 @@ namespace amber
         m_scan_running = true;
         m_mode = Mode::Compress;
         m_screen = Screen::Scanning;
+        m_sound.update(audio::Cue::Scan, 0, .15f);
         m_scan_thread = std::thread([this] ()
         {
             try
@@ -301,6 +306,11 @@ namespace amber
         if (m_method_index >= 0 && m_method_index < int(m_methods.size()))
             m_options.method = m_methods[size_t(m_method_index)];
         m_output = availablePath(defaultArchivePath(m_inputs), true);
+        m_list_offset = 0;
+        m_list_bar = {};
+        m_review_columns = 0;
+        m_review_lines.clear();
+        m_accept_btn = {};
         m_job.startCompress(m_inputs, m_output, m_options);
         m_job_kind = JobKind::Compress;
         m_mode = Mode::Compress;
@@ -343,6 +353,8 @@ namespace amber
             return;
 
         m_result = m_job.progress().takeResult();
+        if (m_result.phase == Phase::Failed)
+            fmt::print(stderr, "Amber: {}\n", m_result.message);
         if (m_job_kind != JobKind::Compress)
         {
             applyVerifyReport(m_archive, m_result.verify);
@@ -397,7 +409,8 @@ namespace amber
             requestRedraw();
             return;
         }
-        if (button == MOUSEBUTTON_WHEEL && m_screen == Screen::Decompress)
+        const bool reviewing = m_screen == Screen::Working && m_result.changes;
+        if (button == MOUSEBUTTON_WHEEL && (m_screen == Screen::Decompress || reviewing))
         {
             m_list_offset = std::max(0.0, m_list_offset - count / 40.0);
             requestRedraw();
@@ -416,7 +429,7 @@ namespace amber
 
         if (button == MOUSEBUTTON_LEFT && count > 0)
         {
-            if (m_screen == Screen::Decompress && m_list_bar.input(iris::Scrollbar::Event::Press, x, y))
+            if ((m_screen == Screen::Decompress || reviewing) && m_list_bar.input(iris::Scrollbar::Event::Press, x, y))
             {
                 m_list_offset = m_list_bar.offset;
                 requestRedraw();
@@ -489,6 +502,11 @@ namespace amber
             }
             else if (m_screen == Screen::Working)
             {
+                if (reviewing && m_accept_btn.contains(x, y))
+                {
+                    m_job.progress().acceptChanges();
+                    return;
+                }
                 if (m_cancel_btn.contains(x, y) && m_job.running())
                 {
                     m_job.cancel();
@@ -678,7 +696,12 @@ namespace amber
             case Screen::Scanning: drawScanning(ui, width, height); break;
             case Screen::CompressDialog: drawDialog(ui, width, height); break;
             case Screen::Report: drawReport(ui, width, height); break;
-            case Screen::Working: drawWorking(ui, width, height, m_result); break;
+            case Screen::Working:
+                if (m_result.changes)
+                    drawChanges(ui, width, height);
+                else
+                    drawWorking(ui, width, height, m_result);
+                break;
             case Screen::Decompress: drawDecompress(ui, width, height); break;
         }
         drawSound(ui, width);
@@ -696,7 +719,7 @@ namespace amber
         ui.canvas.icon({(width - artWidth) / 2, (height - artHeight) / 2, artWidth, artHeight}, 0);
 
         const int w = std::min(px(480), width - px(24));
-        const int h = px(m_status.empty() ? 82 : 110);
+        const int h = px(m_status.empty() ? 126 : 154);
         m_drop = {(width - w) / 2, std::max(0, height - h - std::min(px(38), height / 20)), w, h};
         ui.canvas.draw(m_drop, iris::Color(0, 0, 0, 0.84f));
         ui.label(width / 2, m_drop.y + px(22), "AMBER", c.yellow, 16, true);
@@ -790,6 +813,49 @@ namespace amber
 
     }
 
+    void App::drawChanges(iris::Widgets& ui, int width, int height)
+    {
+        const auto& c = ui.colors;
+        auto px = [&](int n) { return ui.px(n); };
+        const auto& changes = *m_result.changes;
+        drawHeader(ui, width, "SOURCE REVIEW", m_output);
+        const int x = px(20);
+        const int w = width - 2 * x;
+        ui.caption({x, px(52), w, px(36)}, fmt::format("Source changes detected    /    {}", changes.size()), c.yellow, 21);
+        ui.caption({x, px(90), w, px(22)}, "Accept keeps the bytes already read. Files may contain mixed revisions.", c.white, 13);
+        ui.caption({x, px(112), w, px(22)}, "Cancel discards the partial archive.", c.muted, 13);
+
+        const size_t columns = std::max(1, (w - px(36)) / std::max(1, px(13)));
+        if (columns != m_review_columns)
+        {
+            m_review_columns = columns;
+            m_review_lines.clear();
+            for (const auto& change : changes)
+            {
+                const auto text = utf32_from_utf8(change);
+                for (size_t i = 0; i < text.size(); i += columns)
+                    m_review_lines.push_back(utf8_from_utf32(text.substr(i, columns)));
+            }
+        }
+        const int y = px(144);
+        const int h = px(22);
+        const int visible = std::max(0, (height - y - px(64)) / h);
+        const int total = int(m_review_lines.size());
+        const int limit = std::max(0, total - visible);
+        m_list_offset = std::clamp(m_list_offset, 0.0, double(limit));
+        const int first = int(m_list_offset);
+        for (int i = 0; i < visible && first + i < total; ++i)
+        {
+            ui.canvas.draw({x, y + i*h, w, h}, c.panel);
+            ui.label(x + px(8), y + i*h + px(3), m_review_lines[first+i], c.white, 13);
+        }
+        ui.scrollbar(m_list_bar, {x + w - px(8), y, px(6), visible*h}, m_list_offset, visible, limit);
+        m_accept_btn = {x, height - px(48), px(156), px(32)};
+        m_cancel_btn = {x + px(168), height - px(48), px(110), px(32)};
+        theme::button(ui, m_accept_btn, "Accept changes", true, true, 14);
+        theme::button(ui, m_cancel_btn, "Cancel", false, true, 14);
+    }
+
     void App::drawReport(iris::Widgets& ui, int width, int height)
     {
         const auto& c = ui.colors;
@@ -820,8 +886,31 @@ namespace amber
             y += h;
         };
 
-        if (!success || (!compress && !extract && !r.verify.checked))
+        if (r.phase == Phase::Failed)
+        {
+            // Keep paths readable even when a single filename exceeds the panel width.
+            const auto message = utf32_from_utf8(r.message);
+            const size_t columns = std::max(1, (w - px(20)) / std::max(1, px(13)));
+            const int h = px(21);
+            for (size_t start = 0; start < message.size() && y + h <= height - px(60); )
+            {
+                size_t end = std::min(start + columns, message.size());
+                if (end < message.size())
+                {
+                    const auto split = message.find_last_of(U" /\\", end - 1);
+                    if (split != std::u32string::npos && split >= start)
+                        end = split + 1;
+                }
+                ui.canvas.draw({left, y, w, h}, c.panel);
+                ui.label(left + px(10), y + px(3), utf8_from_utf32(message.substr(start, end - start)), c.white, 13);
+                start = end;
+                y += h;
+            }
+        }
+        else if (!success || (!compress && !extract && !r.verify.checked))
             row("Status", r.message);
+        if (success && r.accepted_changes)
+            row("Accepted", fmt::format("{} source changes", r.accepted_changes));
         if (extract || compress)
             row("Destination", m_output);
         if (r.verify.ran)

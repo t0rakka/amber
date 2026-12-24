@@ -32,16 +32,40 @@ The archive reader and writer are a part of Mango (`mango/filesystem/hbs.hpp`), 
 
 ## Sound
 
-Click **FX OFF** in the top right or press **M** to enable sound. Drag the
-slider or scroll over the controls to set volume. Press **M** again to mute.
-Sound starts off each launch. Enabling it plays a short confirmation tone.
+Sound starts on at 35% volume. Click **FX** below the drop instructions or in the header
+or press **M** to mute or re-enable it. Drag the slider or scroll over it
+to adjust volume. Idle startup is silent.
+
+Folder and archive indexing use a paper rustle. LZMA, LZMA2, bzip2 and
+PPMd8 use the heavy truck engine during compression. Other compressors
+and extraction use the supercharged V8.
 
 The engine and turbine follow measured throughput, independent of dial range.
 Scanning, verification, completion, cancellation and errors have distinct cues.
-Amber synthesizes mono PCM at 48 kHz without recorded samples. The playback
+Amber mixes recorded loops and a turbo release at 48 kHz mono.
+It loads the clips when you first enable FX and falls back to synthesis if
+the recordings are unavailable. The playback
 layer uses AudioToolbox on macOS, WinMM on Windows and ALSA on Linux.
 On Linux, install the ALSA development package before configuring for sound.
 Without it, Amber still builds and runs silently.
+
+### Recording credits
+
+The CC0 vehicle recordings in `data/audio/` were trimmed, filtered and level matched.
+The loop boundaries are crossfaded and the V8 loops compensate for the pitch
+rise during the dyno pull. Source times below are in seconds before processing.
+
+| Asset | Original recording | Source interval |
+|---|---|---|
+| engine-idle-loop.wav | readeonly, 186935, Engine idle loop | 0.16–4.95 |
+| v8-supercharged-pull-loop.wav | ears68, 144455, Supercharged V8 dyno test | 6.45–9.95 |
+| v8-high-revs-loop.wav | ears68, 144455, Supercharged V8 dyno test | 16.56–18.75 |
+| v8-upper-whine-loop.wav | ears68, 144455, upper harmonics from the same run | 19.28–21.21 |
+| turbo-spool-and-release.wav | ewanpenman11, 659544, Turbo spooling and blow off | 0.015–1.79 |
+| truck-engine-heavy-loop.wav | qubodup, 187564, Truck engine idle loops | 23.75–30.50 |
+
+The indexing loop `indexing-rapina-loop.wav` uses 0.05–8.25 seconds of
+the supplied `repina.wav` recording.
 
 ## Building
 
