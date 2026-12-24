@@ -161,9 +161,13 @@ namespace amber
 
     bool Renderer::beginFrame(const Instruments& instruments)
     {
-        m_impl->ensureScene();
+        // beginDraw() recreates the swapchain and publishes the new extent.
+        // Rebuild the scene target after that, or fullscreen draws into the old image.
         m_impl->frame = m_impl->window.beginDraw();
-        if (!m_impl->frame || !m_impl->scene || !*m_impl->scene)
+        if (!m_impl->frame)
+            return false;
+        m_impl->ensureScene();
+        if (!m_impl->scene || !*m_impl->scene)
             return false;
 
         VkCommandBuffer cmd = m_impl->window.commandBuffer(m_impl->frame.imageIndex());
@@ -185,7 +189,7 @@ namespace amber
         };
         VkRenderingInfo rendering {
             .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
-            .renderArea = { .extent = m_impl->window.swapchainExtent() },
+            .renderArea = { .extent = m_impl->scene->extent() },
             .layerCount = 1,
             .colorAttachmentCount = 1,
             .pColorAttachments = &color,
