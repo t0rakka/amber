@@ -1,37 +1,11 @@
 #include "sound.hpp"
 #include <algorithm>
-#include <cstring>
-#include <stdexcept>
-#include <mango/core/endian.hpp>
+#include "decoder.hpp"
 #include <mango/core/print.hpp>
-#include <mango/filesystem/file.hpp>
-#include "../assets.hpp"
 
 namespace amber::audio
 {
     static_assert(std::atomic<uint32_t>::is_always_lock_free);
-
-    namespace
-    {
-        // Amber assets use a canonical PCM WAV header, mono signed 16-bit at 48 kHz.
-        std::vector<float> loadClip(const char* name)
-        {
-            mango::filesystem::File file(assets::data(), name);
-            const auto* p = file.data();
-            if (file.size() < 48 || std::memcmp(p, "RIFF", 4) ||
-                std::memcmp(p + 8, "WAVEfmt ", 8) || mango::littleEndian::uload32(p+16) != 16 ||
-                mango::littleEndian::uload16(p+20) != 1 || mango::littleEndian::uload16(p+22) != 1 ||
-                mango::littleEndian::uload32(p+24) != Synth::sampleRate ||
-                mango::littleEndian::uload16(p+34) != 16 || std::memcmp(p+36, "data", 4) ||
-                mango::littleEndian::uload32(p+40) != file.size()-44 || (file.size() & 1))
-                throw std::runtime_error(std::string("Invalid Amber audio clip ") + name);
-
-            std::vector<float> clip((file.size()-44)/2);
-            for (size_t i = 0; i < clip.size(); ++i)
-                clip[i] = int16_t(mango::littleEndian::uload16(p+44+2*i)) / 32768.f;
-            return clip;
-        }
-    }
 
     void Sound::publish()
     {
@@ -48,12 +22,14 @@ namespace amber::audio
         if (self.scanPending.exchange(false, std::memory_order_relaxed))
             self.synth.startScan();
         self.synth.render(samples,{Cue(word&255),value(8),value(16),value(24)});
+        self.music.mix(samples, value(24));
     }
 
     void Sound::toggle(bool confirm)
     {
         if (active)
         {
+            music.update(false, 0, 0);
             output.close();
             active = false;
             return;
@@ -93,10 +69,13 @@ namespace amber::audio
             publish();
     }
 
-    void Sound::update(Cue cue, float speed, float load)
+    void Sound::update(Cue cue, float speed, float load, double eta, uint64_t elapsed)
     {
         if (!active)
             return;
+        const bool working = cue == Cue::Compress || cue == Cue::Heavy ||
+                             cue == Cue::Extract || cue == Cue::Verify;
+        music.update(working, eta, elapsed);
         // Allow a short confirmation or end cue to ring out across screen changes.
         if (cue == Cue::Quiet && (latest.cue == Cue::Ready || latest.cue == Cue::Done ||
             latest.cue == Cue::Fail || latest.cue == Cue::Cancel))

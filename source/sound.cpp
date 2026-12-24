@@ -58,7 +58,7 @@ namespace amber
             : float(std::log1p(audioSpeed / 80) / std::log1p(4096.0 / 80));
         if (m_screen != Screen::Scanning)
             m_soundScan = 0;
-        m_sound.update(cue, speed, load);
+        m_sound.update(cue, speed, load, m_result.eta_s, m_result.elapsed_ms);
     }
 
     bool App::soundInput(MouseButton button, int count)

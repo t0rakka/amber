@@ -1,6 +1,7 @@
 #pragma once
 
 #include "output.hpp"
+#include "music.hpp"
 #include "synth.hpp"
 #include <atomic>
 
@@ -14,7 +15,7 @@ namespace amber::audio
         float volume() const { return level; }
         void setVolume(float value);
         void toggle(bool confirm = true);
-        void update(Cue cue, float speed, float load);
+        void update(Cue cue, float speed, float load, double eta = 0, uint64_t elapsed = 0);
 
     private:
         bool active = false;
@@ -30,6 +31,7 @@ namespace amber::audio
         std::atomic<bool> scanPending {false};
         EngineSounds bank;
         Synth synth;
+        Music music;
         Output output; // stop callbacks before destroying their state
     };
 }

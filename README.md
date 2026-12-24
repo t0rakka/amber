@@ -49,6 +49,23 @@ layer uses AudioToolbox on macOS, WinMM on Windows and ALSA on Linux.
 On Linux, install the ALSA development package before configuring for sound.
 Without it, Amber still builds and runs silently.
 
+### Optional music
+
+Place one track in `data/audio/` as `elevator.ogg` (Vorbis), `elevator.mp3`
+or `elevator.wav`. Amber checks in that order.
+
+When a job's ETA stays above 40 seconds for three seconds, Amber fades in
+the track and lowers the effects. The track loops until the ETA reaches
+10 seconds, then fades out. Ending the job stops playback. The FX mute
+and volume controls apply to both music and effects.
+
+Audio is mixed at 48 kHz mono. A background thread decodes music into
+a 128 KiB PCM ring buffer. The decoders are vendored in `external/` and
+require no extra packages. License notices are in the individual files.
+
+- [dr_mp3 and dr_wav](https://github.com/mackron/dr_libs/tree/dfbebc36e7a17a0f9511798c1bd77d96f0e74413)
+- [stb_vorbis](https://github.com/nothings/stb/blob/21866938dc8288aec83f31bb02e655a0d3847cd7/stb_vorbis.c)
+
 ### Recording credits
 
 The CC0 vehicle recordings in `data/audio/` were trimmed, filtered and level matched.
