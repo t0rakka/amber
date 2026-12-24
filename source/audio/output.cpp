@@ -74,39 +74,50 @@ namespace amber::audio
 #elif defined(_WIN32)
         HWAVEOUT wave = nullptr;
         HANDLE ready = nullptr;
-        Buffer buffers[3] {};
-        WAVEHDR headers[3] {};
+        // 20 ms slices keep WinMM ahead of the WASAPI engine period.
+        static constexpr size_t block = 960;
+        static constexpr int queued = 4;
+        std::array<int16_t, block> buffers[queued] {};
+        WAVEHDR headers[queued] {};
         std::jthread worker;
 
         bool start(int rate)
         {
             WAVEFORMATEX fmt {WAVE_FORMAT_PCM, 1, DWORD(rate), DWORD(rate*2), 2, 16, 0};
-            ready = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+            // CALLBACK_EVENT requires a manual-reset event.
+            ready = CreateEvent(nullptr, TRUE, FALSE, nullptr);
             if (!ready || waveOutOpen(&wave, WAVE_MAPPER, &fmt, DWORD_PTR(ready), 0, CALLBACK_EVENT) != MMSYSERR_NOERROR)
                 return false;
-            for (int i = 0; i < 3; ++i)
+            for (int i = 0; i < queued; ++i)
             {
                 auto& h = headers[i];
                 h.lpData = reinterpret_cast<char*>(buffers[i].data());
-                h.dwBufferLength = sizeof(Buffer);
+                h.dwBufferLength = DWORD(sizeof(buffers[i]));
                 if (waveOutPrepareHeader(wave, &h, sizeof(h)) != MMSYSERR_NOERROR)
                     return false;
             }
+            ResetEvent(ready);
             worker = std::jthread([this](std::stop_token stop)
             {
-                int i = 0;
+                SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+                auto submit = [this](int i)
+                {
+                    render(context, buffers[i]);
+                    return waveOutWrite(wave, &headers[i], sizeof(WAVEHDR)) == MMSYSERR_NOERROR;
+                };
+                for (int i = 0; i < queued; ++i)
+                    if (!submit(i))
+                        return;
                 while (!stop.stop_requested())
                 {
-                    auto& h = headers[i];
-                    if (h.dwFlags & WHDR_INQUEUE)
-                    {
-                        WaitForSingleObject(ready, 30);
-                        continue;
-                    }
-                    render(context, buffers[i]);
-                    if (waveOutWrite(wave, &h, sizeof(h)) != MMSYSERR_NOERROR)
+                    WaitForSingleObject(ready, 50);
+                    ResetEvent(ready);
+                    if (stop.stop_requested())
                         break;
-                    i = (i+1) % 3;
+                    // Event callbacks are not queued; refill every completed buffer.
+                    for (int i = 0; i < queued; ++i)
+                        if ((headers[i].dwFlags & WHDR_DONE) && !submit(i))
+                            return;
                 }
             });
             return true;
