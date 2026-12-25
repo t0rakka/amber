@@ -7,42 +7,103 @@ layout(push_constant) uniform Params {
     int vertical;
     float height;
     int trace;
+    int margin;
     vec4 core, inner, outer;
 } pc;
 
-// The digits and trace use this overbright red channel inside the crop.
+// The digits use this overbright red channel inside the crop.
 // Preserve partial coverage on the edges of the font.
 float emission(vec4 color) {
     return clamp((color.r-.035)/1.165,0.,1.);
 }
 
-void main() {
-    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
-    if(any(greaterThanEqual(p,pc.extent))) return;
-    if(pc.vertical<0) {
-        // Distance to short line segments, including neighbours at steep joins.
-        vec2 point=vec2(p)+.5;
-        float dx=float(pc.extent.x)/480.;
-        float width=max(.58,pc.extent.y*.006);
-        int index=int(point.x/dx+phase);
-        int reach=int(ceil((width+.55)/dx));
-        float distancePx=1e6;
-        for(int i=max(0,index-reach);i<=min(479,index+reach);++i) {
-            vec2 a=vec2((float(i)-phase)*dx,(.94-.87*curve[i])*pc.extent.y);
-            vec2 v=vec2(dx,.87*(curve[i]-curve[i+1])*pc.extent.y);
-            vec2 delta=point-a;
-            float t=clamp(dot(delta,v)/dot(v,v),0.,1.);
-            distancePx=min(distancePx,length(delta-v*t));
+// Rasterize only the narrow source stroke. Round the joins with quadratic
+// arcs between sample midpoints, without changing the stored measurements.
+vec2 samplePoint(int i) {
+    return vec2((float(i)-phase)*float(pc.extent.x)/480.,
+                (.94-.87*curve[i])*float(pc.extent.y));
+}
+float segmentSquared(vec2 p,vec2 a,vec2 b) {
+    vec2 v=b-a;
+    vec2 d=p-a;
+    d-=v*clamp(dot(d,v)/max(dot(v,v),1e-8),0.,1.);
+    return dot(d,d);
+}
+float stroke(vec2 p) {
+    float dx=float(pc.extent.x)/480.;
+    float width=max(.52,.8*pc.height);
+    float x=p.x/dx+phase;
+    int reach=int(ceil((width+.6)/dx+.5));
+    float best=1e6;
+    for(int i=max(0,int(x)-reach);i<=min(480,int(x)+reach);i++) {
+        vec2 b=samplePoint(i);
+        vec2 a=i==0 ? b : .5*(samplePoint(i-1)+b);
+        vec2 c=i==480 ? vec2(pc.extent.x,b.y) : .5*(b+samplePoint(i+1));
+        vec2 prev=a;
+        for(int k=1;k<=4;k++) {
+            float t=float(k)*.25;
+            vec2 next=mix(mix(a,b,t),mix(b,c,t),t);
+            best=min(best,segmentSquared(p,prev,next));
+            prev=next;
         }
-        vec2 tip=vec2((480.-phase)*dx,(.94-.87*curve[480])*pc.extent.y);
-        distancePx=min(distancePx,length(vec2(min(point.x-tip.x,0.),point.y-tip.y)));
-        float coverage=1.-smoothstep(width-.55,width+.55,distancePx);
-        ivec2 dst=pc.origin+p;
-        vec4 color=imageLoad(canvas,dst);
-        color.rgb+=vec3(1.20,1.42,1.72)*coverage;
-        imageStore(canvas,dst,color);
+    }
+    return 1.-smoothstep(width-.55,width+.55,sqrt(best));
+}
+
+// One mask followed by two separable Gaussian passes. The three widths
+// share each tap. Only the final composite touches the Iris canvas.
+void graph(ivec2 p) {
+    ivec2 size=pc.extent+2*pc.margin;
+    if(any(greaterThanEqual(p,size))) return;
+    int index=p.y*size.x+p.x;
+    int plane=size.x*size.y;
+    // Coverage is bounded, radiance is not. Preserve the bright source in
+    // both passes, including on SDR displays. Only resolve limits output.
+    const float radiance=4.;
+
+    if(pc.vertical<0) {
+        rows[index]=floatBitsToUint(radiance*stroke(vec2(p-pc.margin)+.5));
         return;
     }
+
+    vec3 sigma=max(vec3(.58,1.3,4.),pc.height*vec3(.88,3.3,12.));
+    vec3 exponent=-.72134752/(sigma*sigma);
+    vec3 total=vec3(0), weight=vec3(0);
+    int radius=int(ceil(3.5*sigma.z));
+    for(int i=-radius;i<=radius;i++) {
+        vec3 w=exp2(float(i*i)*exponent);
+        weight+=w;
+        if(pc.vertical==0) {
+            if(p.x+i>=0 && p.x+i<size.x)
+                total+=w*uintBitsToFloat(rows[index+i]);
+        } else if(p.y+i>=0 && p.y+i<size.y) {
+            int j=plane+2*(index+i*size.x);
+            total+=w*vec3(unpackHalf2x16(rows[j]),uintBitsToFloat(rows[j+1]));
+        }
+    }
+    vec3 blur=total/weight;
+    if(pc.vertical==0) {
+        rows[plane+2*index]=packHalf2x16(blur.xy);
+        rows[plane+2*index+1]=floatBitsToUint(blur.z);
+        return;
+    }
+    ivec2 dst=pc.origin+p-pc.margin;
+    if(any(lessThan(dst,ivec2(0))) || any(greaterThanEqual(dst,imageSize(canvas)))) return;
+    vec4 color=imageLoad(canvas,dst);
+    // Relative contributions of the core and the two halo widths.
+    color.rgb+=pc.core.rgb*pc.core.a*(.9375*blur.x)
+              +pc.inner.rgb*pc.inner.a*(.8625*blur.y)
+              +pc.outer.rgb*pc.outer.a*(.5375*blur.z);
+    imageStore(canvas,dst,color);
+}
+
+void main() {
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    if(pc.trace!=0) {
+        graph(p);
+        return;
+    }
+    if(any(greaterThanEqual(p,pc.extent))) return;
     vec2 sigma=max(vec2(.85,2.),pc.height*vec2(.028,.115));
     int radius=int(ceil(3.*sigma.y));
     vec2 sum=vec2(0), weight=vec2(0);
@@ -55,7 +116,7 @@ void main() {
         if(pc.vertical==0)
         {
             // The halo can reach the neighbouring labels, but only digits emit.
-            if(pc.trace!=0 || abs(float(q.y)-.5*pc.extent.y)<.48*pc.height)
+            if(abs(float(q.y)-.5*pc.extent.y)<.48*pc.height)
                 sum+=w*emission(imageLoad(canvas,pc.origin+q));
         }
         else
@@ -68,19 +129,12 @@ void main() {
         // Each invocation touches only its own output pixel in this pass.
         ivec2 dst=pc.origin+p;
         vec4 color=imageLoad(canvas,dst);
-        float mask=pc.trace!=0 || abs(float(p.y)-.5*pc.extent.y)<.48*pc.height ? emission(color) : 0.;
+        float mask=abs(float(p.y)-.5*pc.extent.y)<.48*pc.height ? emission(color) : 0.;
         vec2 edge=min(vec2(p),vec2(pc.extent-1-p));
         blur*=smoothstep(0.,.11*pc.height,min(edge.x,edge.y));
-        if(pc.trace!=0) blur*=3.1;
         color.rgb-=mask*vec3(1.20,1.42,1.72);
-        if(pc.trace!=0) {
-            color.rgb+=pc.core.rgb*pc.core.a*mask
-                      +pc.inner.rgb*pc.inner.a*blur.x
-                      +pc.outer.rgb*pc.outer.a*blur.y;
-        } else {
-            color.rgb+=vec3(1.50,1.62,1.85)*mask
-                      +vec3(.33,2.1,5.6)*blur.x+vec3(.045,1.45,10.8)*blur.y;
-        }
+        color.rgb+=vec3(1.50,1.62,1.85)*mask
+                  +vec3(.33,2.1,5.6)*blur.x+vec3(.045,1.45,10.8)*blur.y;
         imageStore(canvas,dst,color);
     }
 }

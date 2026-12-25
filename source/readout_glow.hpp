@@ -21,6 +21,7 @@ namespace amber
         VkDescriptorSet set {};
         VkImageView target {};
         VkExtent2D size {};
+        VkDeviceSize scratchWords = 0;
         mango::vulkan::BufferAllocation scratch {};
 
     public:

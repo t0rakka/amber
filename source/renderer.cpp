@@ -282,7 +282,7 @@ namespace amber
                 iris::Rect {int(d.x - .66f*d.radius), int(d.y + .04f*d.radius),
                             int(1.66f*d.radius), int(.70f*d.radius)} :
                 iris::Rect {int(d.graphX), int(d.graphY), int(d.graphW), int(d.graphH)};
-            glow.plotPixels = glow.plot.h * .65f;
+            glow.plotPixels = glow.plot.h > 0 ? .55f * m_impl->window.getContentScale() : 0.f;
         }
         // beginDraw() recreates the swapchain and publishes the new extent.
         // Rebuild the scene target after that, or fullscreen draws into the old image.

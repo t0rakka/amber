@@ -3,6 +3,8 @@
     Copyright (C) 2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
 #include "readout_glow.hpp"
+#include <algorithm>
+#include <cmath>
 #include "assets.hpp"
 #include "theme.hpp"
 #include <mango/filesystem/file.hpp>
@@ -20,7 +22,7 @@ namespace amber
             int x, y, width, height, vertical;
             float pixels;
             int trace;
-            int padding;
+            int margin;
             iris::Color core, inner, outer;
         };
 
@@ -98,13 +100,22 @@ namespace amber
             target = VK_NULL_HANDLE;
         if (!pipeline || (!pixels && !plotPixels))
             return;
+        // Both graph layouts fit within half the canvas width and a third
+        // of its height. Leave 3.5 sigma on all sides for the widest blur.
+        const int margin = int(std::ceil(3.5f * std::max(4.f, 12.f * plotPixels))) + 2;
+        const VkDeviceSize capacity = 3 * VkDeviceSize(extent.width/2 + 2*margin + 2)
+                                       * (extent.height/3 + 2*margin + 2);
         // Iris retires the old target before resizing. Reserve enough space for
         // any readout on this canvas so switching screens never waits on the GPU.
-        if (view != target)
+        if (view != target || capacity > scratchWords)
         {
+            // Content scale can increase independently of the swapchain size.
+            if (view == target)
+                vkDeviceWaitIdle(device);
+            scratchWords = capacity;
             if (scratch)
                 allocator->destroyBuffer(scratch);
-            scratch = allocator->createBuffer(sizeof(curve) + VkDeviceSize(extent.width) * (extent.height / 3 + 2) * 4,
+            scratch = allocator->createBuffer(sizeof(curve) + scratchWords * 4,
                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, MemoryUsage::GpuOnly);
             if (!scratch)
                 MANGO_EXCEPTION("Unable to allocate readout scratch buffer");
@@ -131,14 +142,14 @@ namespace amber
             0, 1, &upload, 0, nullptr, 0, nullptr);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
-        auto blur = [&](iris::Rect r, float height, bool trace)
+        auto render = [&](iris::Rect r, float height, bool trace)
         {
             if (!height || r.w <= 0 || r.h <= 0 || r.x < 0 || r.y < 0 ||
                 r.x+r.w > int(extent.width) || r.y+r.h > int(extent.height) ||
-                VkDeviceSize(r.w)*r.h > VkDeviceSize(extent.width)*(extent.height/3+2))
+                (!trace && VkDeviceSize(r.w)*r.h > scratchWords))
                 return;
             const auto& style = theme::current;
-            Params pc {r.x, r.y, r.w, r.h, trace ? -1 : 0, height, trace, 0,
+            Params pc {r.x, r.y, r.w, r.h, trace ? -1 : 0, height, trace, trace ? margin : 0,
                        style.traceCore, style.traceInner, style.traceOuter};
             for (; pc.vertical < 2; ++pc.vertical)
             {
@@ -148,11 +159,11 @@ namespace amber
                 vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                     0, 1, &barrier, 0, nullptr, 0, nullptr);
                 vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
-                vkCmdDispatch(cmd, (pc.width+15)/16, (pc.height+15)/16, 1);
+                vkCmdDispatch(cmd, (pc.width+2*pc.margin+15)/16, (pc.height+2*pc.margin+15)/16, 1);
             }
         };
-        blur(area, pixels, false);
-        blur(plot, pixels ? pixels : plotPixels, true);
+        render(area, pixels, false);
+        render(plot, plotPixels, true);
         pixels = plotPixels = 0;
     }
 }
