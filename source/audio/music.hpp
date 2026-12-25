@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <span>
 #include <thread>
+#include <string>
 
 namespace amber::audio
 {
@@ -12,11 +13,12 @@ namespace amber::audio
     {
     public:
         ~Music();
+        void reset();
         void update(bool working, double eta, uint64_t elapsed);
         void mix(std::span<int16_t> samples, float volume);
 
     private:
-        void stream();
+        void stream(const std::string& base);
         void stop();
         uint64_t since = 0;
         bool triggered = false;

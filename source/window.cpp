@@ -5,6 +5,8 @@
 #include "window.hpp"
 #include "app.hpp"
 #include "assets.hpp"
+#include "theme.hpp"
+#include <algorithm>
 #include "renderer.hpp"
 
 #include <mango/vulkan/vulkan.hpp>
@@ -21,12 +23,15 @@ namespace amber
             bool validate = false;
             bool info = false;
             bool sdr = false;
+            std::string themeId = "v8";
         };
 
         void configureCommandLine(const CommandLine& commands, AmberArgs& args)
         {
             commands.usage("[options] [folder-or-archive]");
 
+            commands.option("--theme", "theme directory name (default v8)",
+                [&](std::string_view id) { args.themeId = id; });
             commands.flag("--info", "enable informational output",
                 [&]() { args.info = true; });
             commands.flag("--validate", "enable Khronos validation layer",
@@ -56,7 +61,19 @@ namespace amber
         {
             logSurfaceFormats(*this, m_requestedFormat);
             m_renderer = std::make_unique<Renderer>(*this);
-            m_renderer->initialize();
+            try
+            {
+                m_renderer->initialize(theme::current);
+            }
+            catch (const std::exception& e)
+            {
+                if (theme::current.id == "v8")
+                    throw;
+                printLine(Print::Warning, "Theme failed: {}. Using V8.", e.what());
+                theme::current = theme::load("v8");
+                m_renderer = std::make_unique<Renderer>(*this);
+                m_renderer->initialize(theme::current);
+            }
             m_app = std::make_unique<App>(*this, *m_renderer);
             m_app->startup(m_initial_path);
         }
@@ -110,6 +127,18 @@ namespace amber
             printEnable(Print::Info, true);
 
         assets::initialize();
+        try
+        {
+            const auto ids = theme::discover();
+            if (std::find(ids.begin(), ids.end(), args.themeId) == ids.end())
+                MANGO_EXCEPTION("Unknown theme {}", args.themeId);
+            theme::current = theme::load(args.themeId);
+        }
+        catch (const std::exception& e)
+        {
+            printLine(Print::Warning, "Theme failed: {}. Using V8.", e.what());
+            theme::current = theme::load("v8");
+        }
 
         std::string initial_path;
         if (!commands.positionals().empty())

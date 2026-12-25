@@ -156,12 +156,7 @@ void main() {
     if(pc.graph.z>0.) {
         vec2 g=(pixel-pc.graph.xy)/pc.graph.zw;
         if(all(greaterThanEqual(g,vec2(0))) && all(lessThan(g,vec2(1)))) {
-            float x=g.x*31.;
-            int i=min(30,int(x));
-            float y=mix(dataAt(i),dataAt(i+1),fract(x));
-            float d=(g.y-.94+.87*y)*pc.graph.w;
-            c+=ice*(.08*grid(g*vec2(640,128),32.)+.14*step(0.,d)*y);
-            c+=ice*(stroke(d,unit,unit)+.54*glow(d,3.*unit));
+            c=c*.035+ice*(.008+.045*grid(g*vec2(640,128),32.));
         }
     }
     c*=1.-.36*dot(uv-.5,uv-.5);

@@ -1,6 +1,7 @@
 #include "sound.hpp"
 #include <algorithm>
 #include "decoder.hpp"
+#include "../theme.hpp"
 #include <mango/core/print.hpp>
 
 namespace amber::audio
@@ -25,8 +26,28 @@ namespace amber::audio
         self.music.mix(samples, value(24));
     }
 
+    void Sound::reload()
+    {
+        const bool resume = requested;
+        if (active)
+            toggle(false);
+        bank = {};
+        music.reset();
+        failed = false;
+        requested = false;
+        if (resume)
+            toggle(false);
+    }
+
     void Sound::toggle(bool confirm)
     {
+        requested = !active;
+        const auto& style = theme::current;
+        if (!active && style.profile == "silent")
+        {
+            failed = true;
+            return;
+        }
         if (active)
         {
             music.update(false, 0, 0);
@@ -37,17 +58,17 @@ namespace amber::audio
 
         scanPending = false;
         synth = {};
-        if (bank.idle.empty())
+        if (bank.idle.empty() && !style.idleLoop.empty())
         {
             try
             {
-                bank = {loadClip("audio/engine-idle-loop.wav"),
-                        loadClip("audio/v8-supercharged-pull-loop.wav"),
-                        loadClip("audio/v8-high-revs-loop.wav"),
-                        loadClip("audio/v8-upper-whine-loop.wav"),
-                        loadClip("audio/turbo-spool-and-release.wav"),
-                        loadClip("audio/truck-engine-heavy-loop.wav"),
-                        loadClip("audio/indexing-rapina-loop.wav")};
+                bank = {loadClip(style.idleLoop.c_str()),
+                        loadClip(style.pullLoop.c_str()),
+                        loadClip(style.highLoop.c_str()),
+                        loadClip(style.whineLoop.c_str()),
+                        loadClip(style.release.c_str()),
+                        loadClip(style.heavyLoop.c_str()),
+                        loadClip(style.scanLoop.c_str())};
             }
             catch (const std::exception& e)
             {

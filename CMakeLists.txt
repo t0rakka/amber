@@ -59,5 +59,23 @@ find_package(mango REQUIRED)
 find_package(iris 0.1 CONFIG REQUIRED)
 target_link_libraries(amber PRIVATE mango::mango iris::iris)
 
+# Keep the normal edit/build cycle independent of mango-compress.
+foreach(action IN ITEMS pack zip)
+    if(action STREQUAL "zip" AND NOT WIN32)
+        continue()
+    endif()
+    add_custom_target(${action}
+        COMMAND "${CMAKE_COMMAND}"
+            "-DAMBER_EXE=$<TARGET_FILE:amber>"
+            "-DAMBER_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
+            "-DACTION=${action}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/package.cmake"
+        DEPENDS amber
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+        COMMENT "Packaging Amber (${action})"
+        VERBATIM
+    )
+endforeach()
+
 message(STATUS "Compiler: ${CMAKE_CXX_COMPILER_ID}")
 message(STATUS "Build: ${CMAKE_BUILD_TYPE}")

@@ -2,6 +2,7 @@
 #include "decoder.hpp"
 #include "synth.hpp"
 #include "../assets.hpp"
+#include "../theme.hpp"
 #include <mango/core/print.hpp>
 #include <algorithm>
 #include <chrono>
@@ -11,6 +12,16 @@ namespace amber::audio
     Music::~Music()
     {
         stop();
+    }
+
+    // Called with output closed. Discard buffered samples from the previous theme.
+    void Music::reset()
+    {
+        update(false, 0, 0);
+        head = 0;
+        tail = 0;
+        silent = true;
+        fade = 0;
     }
 
     void Music::stop()
@@ -55,7 +66,7 @@ namespace amber::audio
         playing = true;
         try
         {
-            worker = std::thread([this] { stream(); });
+            worker = std::thread([this, base = theme::current.music] { stream(base); });
         }
         catch (const std::exception& e)
         {
@@ -64,10 +75,11 @@ namespace amber::audio
         }
     }
 
-    void Music::stream()
+    void Music::stream(const std::string& base)
     {
-        for (const char* path : {"audio/elevator.ogg", "audio/elevator.mp3", "audio/elevator.wav"})
+        for (auto extension : {".ogg", ".mp3", ".wav"})
         {
+            const auto path = base + extension;
             if (stopping || !playing)
                 return;
             try
@@ -77,7 +89,7 @@ namespace amber::audio
 
                 while (!stopping && (playing || !silent))
                 {
-                    Decoder decoder(path);
+                    Decoder decoder(path.c_str());
                     bool any = false;
                     while (!stopping && (playing || !silent))
                     {

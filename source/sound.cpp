@@ -51,7 +51,7 @@ namespace amber
 
         // Absolute speed keeps pitch continuous when the gauge changes scale.
         const bool driving = cue == Cue::Compress || cue == Cue::Extract;
-        const double audioSpeed = m_meter.needle * (driving ? 2.2 : 1.0);
+        const double audioSpeed = m_meter.needle * (driving ? theme::current.speedScale : 1.0);
         // The truck reaches cruising RPM at a lower throughput than the V8.
         const float speed = cue == Cue::Heavy
             ? float(std::log1p(audioSpeed / 12) / std::log1p(250.0 / 12))
@@ -63,6 +63,8 @@ namespace amber
 
     bool App::soundInput(MouseButton button, int count)
     {
+        if (theme::current.profile == "silent")
+            return false;
         using namespace mango;
         const int x = m_mouse_x, y = m_mouse_y;
         if (button == MOUSEBUTTON_LEFT && m_volumeDrag)
@@ -92,6 +94,8 @@ namespace amber
 
     void App::drawSound(iris::Widgets& ui, int width)
     {
+        if (theme::current.profile == "silent")
+            return;
         const auto px = [&](int n) { return ui.px(n); };
         const bool on = m_sound.enabled();
         const int w = px(m_sound.unavailable() ? 128 : 92);
@@ -100,7 +104,7 @@ namespace amber
         const bool slider = width >= px(idle ? 250 : 450) && !m_sound.unavailable();
         const int right = idle ? (width + w + (slider ? px(96) : 0)) / 2 : width - px(14);
         m_speaker = {right - w, center - px(15), w, px(30)};
-        const auto color = on ? theme::cyan : ui.hot(m_speaker) ? ui.colors.white : ui.colors.muted;
+        const auto color = on ? theme::current.secondary : ui.hot(m_speaker) ? ui.colors.white : ui.colors.muted;
         theme::glass(ui, m_speaker, color);
         const int x = m_speaker.x + px(10);
         // Equalizer glyph follows the same speed as the engine tone.
@@ -120,9 +124,9 @@ namespace amber
             m_volume = {m_speaker.x-px(96),m_speaker.y,px(80),px(30)};
             const int fill = int(m_volume.w*m_sound.volume());
             ui.canvas.draw({m_volume.x,center-px(2),m_volume.w,px(4)},ui.colors.idle);
-            ui.canvas.draw({m_volume.x,center-px(2),fill,px(4)},theme::cyan);
+            ui.canvas.draw({m_volume.x,center-px(2),fill,px(4)},theme::current.secondary);
             ui.canvas.draw({m_volume.x+fill-px(2),center-px(6),px(4),px(12)},
-                ui.hot(m_volume) || m_volumeDrag ? ui.colors.white : theme::cyan);
+                ui.hot(m_volume) || m_volumeDrag ? ui.colors.white : theme::current.secondary);
         }
     }
 }

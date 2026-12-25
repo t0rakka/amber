@@ -5,28 +5,31 @@
 #pragma once
 
 #include <iris/widgets.hpp>
+#include <string>
+#include <vector>
 
 namespace amber::theme
 {
-    inline const iris::Color accent {1.28f, 0.48f, 0.055f, 1};
-    inline const iris::Color amber_fill {1.10f, 0.24f, 0.018f, 1};
-    inline const iris::Color cyan {0.045f, 0.72f, 1.05f, 1};
-    inline constexpr float background = 0.008f;
-
-    inline void apply(iris::Palette& colors)
+    struct Theme
     {
-        colors.ink = iris::Color(0.004f, 0.005f, 0.007f, 1);
-        colors.panel = iris::Color(0.009f, 0.021f, 0.034f, .78f);
-        colors.idle = iris::Color(0.023f, 0.052f, 0.074f, .88f);
-        colors.hover = iris::Color(0.036f, 0.125f, 0.172f, .92f);
-        colors.quiet = iris::Color(0.20f, 0.21f, 0.24f, 1);
-        colors.muted = iris::Color(0.40f, 0.56f, 0.65f, 1);
-        colors.white = iris::Color(0.86f, 0.88f, 0.92f, 1);
-        colors.yellow = accent;
-        colors.lavender = iris::Color(0.12f, 0.56f, 0.88f, 1);
-        colors.mint = iris::Color(0.08f, 0.83f, 0.62f, 1);
-        colors.disabledField = colors.lavender * 0.22f + colors.panel * 0.78f;
-    }
+        std::string id, name, art, shader;
+        std::string texture, detail;
+        std::string font = "fonts/IBMPlexSans-Regular.ttf";
+        bool pulse = false;
+        iris::Palette palette;
+        iris::Color fill, secondary, glass;
+        iris::Color traceCore {1.50f, 1.62f, 1.85f, 1};
+        iris::Color traceInner {.33f, 2.1f, 5.6f, 1};
+        iris::Color traceOuter {.045f, 1.45f, 10.8f, 1};
+        std::string profile, music;
+        float speedScale = 1;
+        std::string idleLoop, pullLoop, highLoop, whineLoop, release, heavyLoop, scanLoop;
+    };
+
+    std::vector<std::string> discover();
+    Theme load(const std::string& id);
+    inline Theme current;
+    inline constexpr float background = 0.008f;
 
     inline void glass(iris::Widgets& ui, iris::Rect r, iris::Color tint)
     {
@@ -35,7 +38,7 @@ namespace amber::theme
         auto& canvas = ui.canvas;
         tint.w = .32f;
         canvas.draw(r, tint);
-        canvas.draw({r.x+1, r.y+1, r.w-2, r.h-2}, iris::Color(.004f,.010f,.019f,.96f));
+        canvas.draw({r.x+1, r.y+1, r.w-2, r.h-2}, current.glass);
         tint.w = .055f;
         canvas.draw({r.x+1,r.y+1,r.w-2,r.h/2}, tint);
     }
@@ -44,7 +47,7 @@ namespace amber::theme
     {
         auto px = [&](int n) { return ui.px(n); };
         const auto& c = ui.colors;
-        const auto tint = !enabled ? c.quiet : ui.hot(r) ? cyan : checked ? accent : c.muted;
+        const auto tint = !enabled ? c.quiet : ui.hot(r) ? current.secondary : checked ? current.palette.yellow : c.muted;
         glass(ui, r, tint);
         const int x = r.x + px(9);
         const int y = r.y + r.h / 2;
@@ -60,7 +63,7 @@ namespace amber::theme
     {
         const auto& c = ui.colors;
         const bool hover = enabled && ui.hot(r);
-        const auto color = active ? accent : hover ? cyan : c.quiet;
+        const auto color = active ? current.palette.yellow : hover ? current.secondary : c.quiet;
         if (active || hover)
         {
             auto halo = color;
@@ -82,6 +85,4 @@ namespace amber::theme
         ui.label(r.x+r.w/2,r.y+r.h/2,text,!enabled ? c.quiet : active ? c.yellow : c.white,points,true);
     }
 
-    inline constexpr const char* icons[] = { "icons/amber.jpg" };
-    inline constexpr const char* fontFile = "fonts/IBMPlexSans-Regular.ttf";
 }

@@ -27,7 +27,7 @@ namespace amber
     {
         auto& dial = m_instruments;
         dial = {};
-        if (m_screen == Screen::Idle || m_result.changes)
+        if ((m_screen == Screen::Idle && !theme::current.art.empty()) || m_result.changes)
             return;
 
         const bool report = m_screen == Screen::Report;
@@ -38,6 +38,14 @@ namespace amber
         dial.height = h;
         dial.x = w * .5f;
         dial.y = h * .5f;
+        // Themes without a photograph draw their own landing scene.
+        if (m_screen == Screen::Idle)
+        {
+            static const auto epoch = mango::Time::ms();
+            dial.mode = -2;
+            dial.seconds = float(mango::Time::ms() - epoch) * .001f;
+            return;
+        }
         if (!report && m_screen != Screen::Working)
         {
             if (m_screen == Screen::Scanning || m_screen == Screen::CompressDialog)
@@ -52,11 +60,14 @@ namespace amber
         const u64 processed = job.bytes_done + job.readback_done;
         const u64 time = job.elapsed_ms;
         const double dt = double(time - m.lastTime) / 1000;
+        constexpr u64 pulseMs = 20;
+        const u64 previousTick = m.lastTime / pulseMs;
+        const u64 tick = time / pulseMs;
         m.lastTime = time;
         // A 320 ms trailing window suppresses bursts at block boundaries.
         // Sample by elapsed time, independently of display refresh rate.
         const u64 lastSample = m.count ? m.history[(m.count - 1) % 32].time : 0;
-        if (time >= lastSample + 80 || (report && time > lastSample))
+        if (tick > previousTick || (report && time > lastSample))
         {
             Meter::Sample start {};
             for (size_t i = m.count; i && m.count - i < 32; --i)
@@ -114,21 +125,38 @@ namespace amber
             dial.graphH = 68*dpi;
         }
 
+        // Preserve the 9.6 second span at 20 ms spacing. A frame can
+        // straddle multiple ticks, so interpolate between observed rates.
+        {
+            const size_t count = m.pulse.size();
+            const auto prior = m.pulse[previousTick % count];
+            for (u64 n = std::min<u64>(tick - previousTick, count); n > 0; --n)
+            {
+                const auto t = tick - n + 1;
+                m.pulse[t % count] = std::lerp(prior, current, double(t - previousTick) / (tick - previousTick));
+            }
+            std::array<float, 482> curve;
+            for (size_t i = 0; i < count - 1; ++i)
+                curve[i] = float(m.pulse[(tick + i + 2) % count] / m.range);
+            curve.back() = float(time % pulseMs) / pulseMs;
+            m_renderer.setPulse(curve);
+        }
+
         auto pack = [&](size_t i, double value)
         {
             dial.samples[i/4] |= uint32_t(std::clamp(value,0.0,1.0)*255 + .5) << ((i%4)*8);
         };
         for (size_t i = 0; i < 32; ++i)
         {
-            if (m.count + i >= 32)
-                pack(i, m.history[(m.count + i) % 32].speed / m.range);
+            // The compact summary and the full trace cover the same interval.
+            pack(i, (i == 31 ? current : m.pulse[(tick + m.pulse.size() - (30-i)*16) % m.pulse.size()]) / m.range);
             const size_t n = std::min<size_t>(32, job.ratio_count);
             const float ratio = n ? job.recent_ratios[(job.ratio_count - 1 - i%n)%32] : 1;
-            pack(32+i, ratio);
+            pack(32+i, theme::current.pulse && i >= n ? 0 : ratio);
         }
     }
 
-    void App::drawDial(iris::Widgets& ui)
+    void App::drawInstrument(iris::Widgets& ui)
     {
         const auto& d = m_instruments;
         if (d.radius <= 0)
@@ -140,6 +168,34 @@ namespace amber
         const double unit = gib ? 1024.0 : 1.0;
         const int points = std::clamp(int(38 * radius / ui.px(200)), 16, 54);
         const bool compact = radius < ui.px(150);
+        if (theme::current.pulse)
+        {
+            const bool counting = m_screen == Screen::Working && m_job_kind == JobKind::Compress &&
+                (m_result.phase == Phase::Scanning || m_result.phase == Phase::Planning);
+            const auto value = counting ? fmt::format("{}", m_result.files) :
+                gib ? fmt::format("{:.1f}", m_meter.needle / unit) : fmt::format("{:.0f}", m_meter.needle);
+            const int size = std::clamp(int(.46f * radius / ui.px(100) * 100), 26, 108);
+            const int center = y - int(.46f * radius);
+            ui.label(x, center, value, iris::Color(1.20f, 1.42f, 1.72f, 1), size, true);
+            const int halfWidth = int(radius);
+            const int halfHeight = int(.365f * radius);
+            m_renderer.glowReadout({x-halfWidth, center-halfHeight, 2*halfWidth, 2*halfHeight}, ui.px(size));
+            const char* title = counting ? (m_result.phase == Phase::Scanning ? "SCANNING" : "PLANNING") :
+                m_screen == Screen::Report ? "AVERAGE" : "LIVE";
+            ui.label(x, y-int(.82f*radius), title, theme::current.secondary, compact ? 10 : 14, true);
+            ui.label(x, y-int(.13f*radius), counting ? "FILES" : gib ? "GiB/s" : "MiB/s",
+                     c.white, compact ? 10 : 14, true);
+            // Match Galaxy's inset plot and its quarter-height grid lines.
+            for (int tick = 0; tick <= 4; tick += compact ? 4 : 2)
+            {
+                const double mark = m_meter.range * (4 - tick) / (4 * unit);
+                const auto label = gib && tick != 4 ? fmt::format("{:.1f}", mark) : fmt::format("{:.0f}", mark);
+                const float v = .07f + .87f * tick / 4;
+                ui.label(x-int(.85f*radius), y+int((.04f+.70f*v)*radius), label, c.muted,
+                         compact ? 9 : 12, true);
+            }
+            return;
+        }
         for (int i = 0; i <= 10; i += compact ? 2 : 1)
         {
             const double a = (i - 5) * 0.471238898;
@@ -152,12 +208,12 @@ namespace amber
             ui.label(x, y + int(.274f*radius), fmt::format("{}", m_result.files), c.white, points, true);
             ui.label(x, y + int(.449f*radius), "FILES", c.yellow, compact ? 10 : 14, true);
             ui.label(x, y + int(.71f*radius), m_result.phase == Phase::Scanning ? "SCANNING" : "PLANNING",
-                     theme::cyan, compact ? 9 : 12, true);
+                     theme::current.secondary, compact ? 9 : 12, true);
             return;
         }
         ui.label(x, y + int(.274f*radius), gib ? fmt::format("{:.1f}", m_meter.needle / unit) : fmt::format("{:.0f}", m_meter.needle), c.white, points, true);
         ui.label(x, y + int(.449f*radius), gib ? "GiB/s" : "MiB/s", c.yellow, compact ? 10 : 14, true);
-        ui.label(x, y + int(.71f*radius), m_screen == Screen::Report ? "AVERAGE" : "LIVE", theme::cyan, compact ? 9 : 12, true);
+        ui.label(x, y + int(.71f*radius), m_screen == Screen::Report ? "AVERAGE" : "LIVE", theme::current.secondary, compact ? 9 : 12, true);
     }
 
     void App::drawWorking(iris::Widgets& ui, int width, int height, const ProgressSnapshot& snap)
@@ -173,7 +229,7 @@ namespace amber
                             m_job_kind != JobKind::Verify ? "EXTRACT" :
                             m_fast_verify ? "FAST VERIFY" : m_archive.can_fast_verify ? "FULL VERIFY" : "VERIFY";
         drawHeader(ui, width, title, snap.archive);
-        drawDial(ui);
+        drawInstrument(ui);
 
         if (d.radius > 0)
         {
@@ -190,9 +246,9 @@ namespace amber
                 ui.caption({x,y+px(22),w,px(29)}, text, c.white, w < px(155) ? 16 : 22);
             };
             const int right = width - margin - w;
-            value(margin,top,"PROCESSED",formatBytes(readback ? snap.readback_done : snap.bytes_done),theme::cyan);
+            value(margin,top,"PROCESSED",formatBytes(readback ? snap.readback_done : snap.bytes_done),theme::current.secondary);
             value(right,top,"PROGRESS",fmt::format("{:.1f} %", snap.fraction*100),c.yellow);
-            value(margin,low,"PEAK",speedText(m_meter.peak),theme::cyan);
+            value(margin,low,"PEAK",speedText(m_meter.peak),theme::current.secondary);
             if (compress)
             {
                 const auto payload = snap.bytes_done ? fmt::format("PAYLOAD    /    {:.1f}%", 100*snap.ratio) : "PAYLOAD";
@@ -214,7 +270,9 @@ namespace amber
             ui.caption({margin,y,w,px(20)},fmt::format("TASKS    {} / {}      BLOCKS    {} / {}",active,
                 snap.worker_views.size(),snap.blocks_done,snap.blocks_total), c.muted, 12);
             ui.caption({int(d.graphX),y,int(d.graphW),px(20)},
-                "THROUGHPUT     /     AVG   " + speedText(snap.speed_mbs),theme::cyan,12);
+                theme::current.pulse && d.radius > 0 && compress ?
+                    "RECENT BLOCKS    /    STORED SIZE %" :
+                    "THROUGHPUT    /    AVG   " + speedText(snap.speed_mbs), theme::current.secondary, 12);
             y += px(27);
             auto strip = [&](size_t n, auto color)
             {
@@ -232,7 +290,7 @@ namespace amber
             {
                 ui.caption({margin,y,w,px(20)}, fmt::format("FUSION    {} files    {} / {}",fill.files,
                     formatBytes(fill.bytes),formatBytes(fill.capacity)),c.muted,11);
-                drawBar(ui,{margin,y+px(22),w,px(3)},float(fill.bytes)/fill.capacity,theme::cyan);
+                drawBar(ui,{margin,y+px(22),w,px(3)},float(fill.bytes)/fill.capacity,theme::current.secondary);
             }
             else
             {

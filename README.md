@@ -76,9 +76,57 @@ layer uses AudioToolbox on macOS, WinMM on Windows and ALSA on Linux.
 On Linux, install the ALSA development package before configuring for sound.
 Without it, Amber still builds and runs silently.
 
+## Themes
+
+Amber starts with V8. Click **THEME** on the drop screen to cycle through
+installed folders in name order. With one installed theme, the same button
+reloads it. The choice lasts for the session. Use `./build/amber --theme v8`
+to select a folder at launch. A failed switch leaves the current theme active.
+
+| Launch option | Display |
+| --- | --- |
+| `--theme v8` | Amber resin, racing instruments and engine audio |
+| `--theme afterglow` | Neon skyline and a highway that reverses on extraction |
+| `--theme reactor` | Plasma filaments and ion trails colored by recent block ratios |
+| `--theme galaxy` | Spiral starfield, neon throughput trace and luminous throughput readout |
+
+The three animated themes are silent. They use 24 fps on the drop screen.
+All throughput graphs show 9.6 seconds with 20 ms sample spacing. Galaxy adds a numeric readout. On dial themes the outer ring tracks completion and the small marker
+holds peak throughput. The report settles on average throughput.
+
+To create a theme, copy `data/themes/v8/` to a new folder under `data/themes/`,
+change `name` in `theme.cfg` and edit the copy. No rebuild is needed.
+Use trusted themes only. Amber compiles their shaders locally.
+
+- Keep `version 1` and the palette entries. Colors are linear RGBA.
+  RGB can exceed 1 for HDR highlights. Alpha ranges from 0 to 1.
+- Paths are relative to the theme folder and use forward slashes without
+  spaces. Use 3:2 artwork for `art`, or omit it to render the drop screen
+  in the shader with `mode == -2`. The Afterglow and Reactor themes share the meter
+  through `#include <amber/meter.glsl>` and supply `scene` and `dialDetail`. Add a `font` line for a custom font
+  or omit it to use the shared IBM Plex Sans.
+- Galaxy uses the optional `texture` and `detail` paths as a pair of mipmapped
+  textures at set 0, binding 0. Its local reference assets are ESO
+  `eso9845d.jpg` and Pngtree “Cosmic wonders” (15947075). Confirm permission
+  and credit requirements for both files before redistribution.
+- `traceCore`, `traceInner` and `traceOuter` independently color the line,
+  tight glow and wide halo in linear RGBA. Alpha scales each layer’s intensity.
+- The optional `gauge pulse` setting uses the theme font for the readout
+  and left-hand scale. Galaxy draws the grid in the instrument shader.
+  All themes share a compute pass that draws and blurs a 9.6-second trace from 481 values
+  spaced 20 ms apart. Missed intervals use interpolated rates.
+  The push constants retain 32 summary samples and 32 block ratios.
+- Keep the fragment shader push constants in sync with `Instruments` in
+  `source/renderer.hpp`. The host supplies the dashboard geometry, labels,
+  timing, job state and throughput history.
+- Use `profile silent` for no audio or `profile v8` for the engine mixer.
+  The seven recordings form one bank. The mixer uses synthesized effects
+  if the bank is incomplete. `speedScale` controls the engine response
+  independently of the displayed throughput.
+
 ### Optional music
 
-Place one track in `data/audio/` as `elevator.ogg` (Vorbis), `elevator.mp3`
+Place one track in `data/themes/v8/music/` as `elevator.ogg` (Vorbis), `elevator.mp3`
 or `elevator.wav`. Amber checks in that order.
 
 When a job's ETA stays above 40 seconds for three seconds, Amber fades in
@@ -95,7 +143,7 @@ require no extra packages. License notices are in the individual files.
 
 ### Recording credits
 
-The CC0 vehicle recordings in `data/audio/` were trimmed, filtered and level matched.
+The CC0 vehicle recordings in `data/themes/v8/audio/` were trimmed, filtered and level matched.
 The loop boundaries are crossfaded and the V8 loops compensate for the pitch
 rise during the dyno pull. Source times below are in seconds before processing.
 
@@ -129,3 +177,18 @@ cmake --build --preset vcpkg
 ```
 
 Assets load from `../data/` relative to the binary, or from `amber.hbs` beside the executable.
+
+## Packaging
+
+Run these optional targets from the build directory with `mango-compress`
+on PATH. Normal builds use loose assets and skip packaging.
+
+- `ninja pack` rebuilds `amber.hbs` beside the executable on any platform.
+  It contains the contents of `data/`, including all themes and shared assets.
+  This archive takes priority at launch. Repack after edits or move it away
+  to resume live development with loose files.
+- On Windows, `ninja zip` creates an unsigned `amber.zip` with `amber.exe`,
+  the DLLs beside it, a freshly packed `amber.hbs` and the license.
+  It replaces the staging directory `build/zip/` and leaves any development
+  archive beside the executable untouched. Use a clean Release build with
+  the required runtime DLLs present.

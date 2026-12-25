@@ -434,6 +434,12 @@ namespace amber
 
         if (button == MOUSEBUTTON_LEFT && count > 0)
         {
+            if (m_screen == Screen::Idle && m_themeButton.contains(x, y))
+            {
+                cycleTheme();
+                requestRedraw();
+                return;
+            }
             if ((m_screen == Screen::Decompress || reviewing) && m_list_bar.input(iris::Scrollbar::Event::Press, x, y))
             {
                 m_list_offset = m_list_bar.offset;
@@ -576,7 +582,7 @@ namespace amber
     void App::onKeyPress(Keycode code, u32 mask)
     {
         MANGO_UNREFERENCED(mask);
-        if (code == KEYCODE_M && !mask)
+        if (code == KEYCODE_M && !mask && theme::current.profile != "silent")
         {
             if (!m_soundKey)
             {
@@ -655,7 +661,8 @@ namespace amber
         if (m_screen == Screen::Scanning || m_screen == Screen::Working ||
             (m_screen == Screen::Report && mango::Time::ms() - m_meter.finishedAt < 600))
             m_window.requestFrameIn(1.0 / 60.0);
-        else if (m_screen == Screen::CompressDialog)
+        else if (m_screen == Screen::CompressDialog ||
+                 (m_screen == Screen::Idle && theme::current.art.empty()))
             m_window.requestFrameIn(1.0 / 24.0);
 
         switch (m_screen)
@@ -698,7 +705,7 @@ namespace amber
             case BlockState::Pending: return colors.idle;
             case BlockState::Reading: return colors.lavender;
             case BlockState::Compressing: return colors.yellow;
-            case BlockState::Writing: return theme::amber_fill;
+            case BlockState::Writing: return theme::current.fill;
             case BlockState::Done: return colors.mint;
             case BlockState::Stored: return colors.quiet;
             case BlockState::Fused: return colors.muted;
@@ -729,19 +736,49 @@ namespace amber
         drawSound(ui, width);
     }
 
+    void App::cycleTheme()
+    {
+        try
+        {
+            const auto ids = theme::discover();
+            if (ids.empty())
+                MANGO_EXCEPTION("No installed themes");
+            // Advance even after a broken theme so later entries remain reachable.
+            auto next = std::upper_bound(ids.begin(), ids.end(),
+                m_themeCursor.empty() ? theme::current.id : m_themeCursor);
+            m_themeCursor = next == ids.end() ? ids.front() : *next;
+            auto style = theme::load(m_themeCursor);
+            m_renderer.switchTheme(style);
+            theme::current = std::move(style);
+            m_sound.reload();
+            m_status.clear();
+        }
+        catch (const std::exception& e)
+        {
+            m_status = e.what();
+            printLine(Print::Warning, "{}", m_status);
+        }
+    }
+
     void App::drawIdle(iris::Widgets& ui, int width, int height)
     {
         const auto& c = ui.colors;
         auto px = [&](int n) { return ui.px(n); };
-        // Fill a typical window with the 3:2 photograph. Limit cropping
-        // on ultrawide and portrait displays to keep the cubes in view.
-        ui.canvas.draw({0, 0, width, height}, iris::Color(0.002f, 0.002f, 0.003f, 1));
-        const int artWidth = std::min(std::max(width, height * 3 / 2), std::min(width * 5 / 4, height * 9 / 5));
-        const int artHeight = artWidth * 2 / 3;
-        ui.canvas.icon({(width - artWidth) / 2, (height - artHeight) / 2, artWidth, artHeight}, 0);
+        if (!theme::current.art.empty())
+        {
+            // Fill a typical window with the 3:2 photograph. Limit cropping
+            // on ultrawide and portrait displays to keep the cubes in view.
+            ui.canvas.draw({0, 0, width, height}, iris::Color(0.002f, 0.002f, 0.003f, 1));
+            const int artWidth = std::min(std::max(width, height * 3 / 2), std::min(width * 5 / 4, height * 9 / 5));
+            const int artHeight = artWidth * 2 / 3;
+            ui.canvas.icon({(width - artWidth) / 2, (height - artHeight) / 2, artWidth, artHeight}, 0);
+        }
+
+        m_themeButton = {px(16), px(16), std::min(px(196), width - px(32)), px(32)};
+        theme::button(ui, m_themeButton, "THEME    /    " + theme::current.name, false);
 
         const int w = std::min(px(480), width - px(24));
-        const int h = px(m_status.empty() ? 126 : 154);
+        const int h = px((theme::current.profile == "silent" ? 88 : 126) + (m_status.empty() ? 0 : 28));
         m_drop = {(width - w) / 2, std::max(0, height - h - std::min(px(38), height / 20)), w, h};
         ui.canvas.draw(m_drop, iris::Color(0, 0, 0, 0.84f));
         ui.label(width / 2, m_drop.y + px(22), "AMBER", c.yellow, 16, true);
@@ -764,7 +801,7 @@ namespace amber
             width = int(width * .594f);
         const int space = std::clamp((height - px(616))/5, 0, px(36));
         int y = px(74) + space;
-        ui.label(px(24), y, "01    /    SOURCE", theme::cyan, 12);
+        ui.label(px(24), y, "01    /    SOURCE", theme::current.secondary, 12);
         y += px(22);
         const size_t show = std::min(m_inputs.size(), size_t(std::clamp((height - px(520)) / px(20), 1, 4)));
         for (size_t i = 0; i < show; ++i)
@@ -785,7 +822,7 @@ namespace amber
         y += px(36);
 
         y += space;
-        ui.label(px(24), y, "02    /    PRESET", theme::cyan, 12);
+        ui.label(px(24), y, "02    /    PRESET", theme::current.secondary, 12);
         y += px(22);
         const auto preset = applyIntent(m_options.intent, {});
         const bool custom = preset.method != m_options.method || preset.level != m_options.level ||
@@ -803,7 +840,7 @@ namespace amber
         y += px(28);
 
         y += space;
-        ui.label(px(24), y, "03    /    CODEC", theme::cyan, 12);
+        ui.label(px(24), y, "03    /    CODEC", theme::current.secondary, 12);
         y += px(22);
         m_method_btns.assign(m_methods.size(), {});
         const int columns = std::max(1, std::min(int(m_methods.size()), wide ? 6 : (width-px(48))/px(72)));
@@ -912,7 +949,7 @@ namespace amber
         const char* outcome = !success ? (r.phase == Phase::Cancelled ? "cancelled" : "failed") :
             unavailable ? "unavailable" : "complete";
         drawHeader(ui, width, "REPORT", r.archive);
-        drawDial(ui);
+        drawInstrument(ui);
         const int left = m_instruments.radius > 0 ? int(width * .48f) : px(20);
         const int w = width - left - px(20);
         const auto accent = !success || unavailable ? c.yellow : c.mint;
@@ -1002,7 +1039,7 @@ namespace amber
         for (int i=0; i<3; ++i)
             ui.canvas.draw({px(14+i*5),px(16+i*3),px(3),px(17-i*3)},c.yellow);
         ui.label(px(38), px(24), "AMBER", c.yellow, 16);
-        ui.label(px(116), px(24), mode, theme::cyan, 12);
+        ui.label(px(116), px(24), mode, theme::current.secondary, 12);
         ui.caption({ px(228), px(12), width - px(460), px(24) }, detail, c.muted, 12);
     }
 
@@ -1019,7 +1056,7 @@ namespace amber
             ? double(m_archive.archive_bytes) / double(m_archive.uncompressed_bytes) : 1.0;
 
         const int stats_h = px(92);
-        theme::glass(ui, {px(16), y, width - px(32), stats_h}, theme::cyan);
+        theme::glass(ui, {px(16), y, width - px(32), stats_h}, theme::current.secondary);
         const int col = (width - px(48)) / 4;
         auto stat = [&](int column, int row, const char* name, const std::string& value)
         {
@@ -1073,7 +1110,7 @@ namespace amber
             const int count = int(m_archive.blocks_info.size());
             const int cells = std::max(1, std::min(count, map.w));
             enum : uint8_t { Empty, Stored, Idle, Small, Medium, Large, Damaged };
-            const iris::Color palette[] = { c.lavender, c.quiet, c.idle, c.mint, c.yellow, theme::amber_fill, fail };
+            const iris::Color palette[] = { c.lavender, c.quiet, c.idle, c.mint, c.yellow, theme::current.fill, fail };
             if (m_map_cells.size() != size_t(cells))
             {
                 m_map_cells.resize(cells);

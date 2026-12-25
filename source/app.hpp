@@ -80,7 +80,7 @@ namespace amber
         void updateSound();
         void drawSound(iris::Widgets& ui, int width);
         bool soundInput(MouseButton button, int count);
-        void drawDial(iris::Widgets& ui);
+        void drawInstrument(iris::Widgets& ui);
         void drawReport(iris::Widgets& ui, int width, int height);
         void settleScan();
         void startArchiveScan(std::string path);
@@ -138,6 +138,7 @@ namespace amber
         {
             struct Sample { u64 time, bytes; double speed; };
             std::array<Sample, 32> history {};
+            std::array<double, 482> pulse {};
             size_t count = 0;
             u64 lastTime = 0;
             u64 finishedAt = 0;
@@ -159,6 +160,9 @@ namespace amber
         std::vector<ReviewLine> m_review_lines;
         iris::Rect m_accept_btn {};
 
+        iris::Rect m_themeButton {};
+        std::string m_themeCursor;
+        void cycleTheme();
         iris::Rect m_drop {};
         iris::Rect m_compress_btn {};
         iris::Rect m_cancel_btn {};

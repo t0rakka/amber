@@ -14,10 +14,12 @@ namespace amber::audio
         bool unavailable() const { return failed; }
         float volume() const { return level; }
         void setVolume(float value);
+        void reload();
         void toggle(bool confirm = true);
         void update(Cue cue, float speed, float load, double eta = 0, uint64_t elapsed = 0);
 
     private:
+        bool requested = false;
         bool active = false;
         bool failed = false;
         float level = .35f;

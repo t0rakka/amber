@@ -3,11 +3,13 @@
     Copyright (C) 2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
 #include "renderer.hpp"
+#include "readout_glow.hpp"
 #include "assets.hpp"
 #include "theme.hpp"
 
 #include <mango/vulkan/allocator.hpp>
 #include <mango/vulkan/compiler.hpp>
+#include <mango/vulkan/texture_decoder.hpp>
 #include <mango/filesystem/file.hpp>
 #include <mango/vulkan/colorspace.hpp>
 #include <mango/vulkan/render_target.hpp>
@@ -23,6 +25,7 @@ namespace amber
         std::unique_ptr<Allocator> allocator;
         std::unique_ptr<RenderTarget> scene;
         std::unique_ptr<iris::Widgets> widgets;
+        ReadoutGlow glow;
         Swapchain::Frame frame;
         bool frame_active = false;
         bool recording = false;
@@ -35,15 +38,95 @@ namespace amber
         VkPipeline pipeline = VK_NULL_HANDLE;
         VkPipelineLayout layout = VK_NULL_HANDLE;
 
+        VkDescriptorSetLayout textures {};
+        VkDescriptorPool pool {};
+        VkDescriptorSet set {};
+        VkSampler sampler {};
+        ImageAllocation images[2] {};
+        VkImageView views[2] {};
+
         ~Impl()
         {
             if (pipeline)
                 vkDestroyPipeline(window.device(), pipeline, nullptr);
             if (layout)
                 vkDestroyPipelineLayout(window.device(), layout, nullptr);
+            const auto device = window.device();
+            vkDestroyDescriptorPool(device, pool, nullptr);
+            vkDestroyDescriptorSetLayout(device, textures, nullptr);
+            vkDestroySampler(device, sampler, nullptr);
+            for (int i = 0; i < 2; ++i)
+            {
+                vkDestroyImageView(device, views[i], nullptr);
+                if (images[i])
+                    allocator->destroyImage(images[i]);
+            }
         }
 
-        void createInstruments()
+        void loadTextures(const theme::Theme& style)
+        {
+            const auto device = window.device();
+            auto check = [](VkResult result)
+            {
+                if (result != VK_SUCCESS)
+                    MANGO_EXCEPTION("Theme texture setup failed ({})", int(result));
+            };
+            TextureDecoder decoder(window.physicalDevice(), device, window.graphicsQueue(),
+                window.graphicsQueueFamilyIndex(), *allocator, {.compute = false});
+            const std::string* paths[] = {&style.texture, &style.detail};
+            for (int i = 0; i < 2; ++i)
+            {
+                const auto& path = *paths[i];
+                filesystem::File file(assets::data(), path);
+                TextureResult result;
+                auto ticket = decoder.decode(file, path, [&](const TextureResult& ready) {
+                    result = ready;
+                }, TextureMipmapMode::Clamp);
+                if (!ticket)
+                    MANGO_EXCEPTION("{}: {}", path, ticket.error);
+                decoder.wait();
+                images[i] = result.image;
+                if (result.status != TextureStatus::Ready)
+                    MANGO_EXCEPTION("{}: {}", path, result.error);
+                VkImageViewCreateInfo view {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+                view.image = images[i].image;
+                view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+                view.format = result.info.format;
+                view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, result.info.levels, 0, 1};
+                check(vkCreateImageView(device, &view, nullptr, &views[i]));
+            }
+            VkSamplerCreateInfo sample {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+            sample.minFilter = sample.magFilter = VK_FILTER_LINEAR;
+            sample.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+            sample.addressModeU = sample.addressModeV = sample.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            sample.maxLod = VK_LOD_CLAMP_NONE;
+            check(vkCreateSampler(device, &sample, nullptr, &sampler));
+
+            constexpr auto type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            VkDescriptorSetLayoutBinding binding {0, type, 2, VK_SHADER_STAGE_FRAGMENT_BIT};
+            VkDescriptorSetLayoutCreateInfo desc {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+            desc.bindingCount = 1;
+            desc.pBindings = &binding;
+            check(vkCreateDescriptorSetLayout(device, &desc, nullptr, &textures));
+            VkDescriptorPoolSize size {type, 2};
+            VkDescriptorPoolCreateInfo create {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+            create.maxSets = create.poolSizeCount = 1;
+            create.pPoolSizes = &size;
+            check(vkCreateDescriptorPool(device, &create, nullptr, &pool));
+            VkDescriptorSetAllocateInfo alloc {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+            alloc.descriptorPool = pool;
+            alloc.descriptorSetCount = 1;
+            alloc.pSetLayouts = &textures;
+            check(vkAllocateDescriptorSets(device, &alloc, &set));
+            VkDescriptorImageInfo info[] = {
+                {sampler, views[0], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {sampler, views[1], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
+            };
+            VkWriteDescriptorSet write {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 2, type, info};
+            vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+        }
+
+        void createInstruments(const std::string& shader)
         {
             const VkDevice device = window.device();
             Compiler compiler;
@@ -54,13 +137,26 @@ namespace amber
                     vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
                     gl_Position = vec4(p * 2.0 - 1.0, 0, 1);
                 })", ShaderStage::Vertex);
-            filesystem::File file(assets::data(), "shaders/instruments.frag");
-            auto fragment = compiler.compile(std::string_view(reinterpret_cast<const char*>(file.data()), file.size()), ShaderStage::Fragment);
+            filesystem::File file(assets::data(), shader);
+            std::string source(reinterpret_cast<const char*>(file.data()), file.size());
+            // Only the bundled meter is shared. No arbitrary filesystem includes.
+            constexpr std::string_view meter = "#include <amber/meter.glsl>";
+            if (auto pos = source.find(meter); pos != std::string::npos)
+            {
+                filesystem::File shared(assets::data(), "shaders/meter.glsl");
+                source.replace(pos, meter.size(), reinterpret_cast<const char*>(shared.data()), shared.size());
+            }
+            auto fragment = compiler.compile(source, ShaderStage::Fragment);
             if (!vertex || !fragment)
                 MANGO_EXCEPTION("Amber instruments: {} {}", vertex.log, fragment.log);
 
             VkPushConstantRange range {VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Instruments)};
             VkPipelineLayoutCreateInfo info {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+            if (textures)
+            {
+                info.setLayoutCount = 1;
+                info.pSetLayouts = &textures;
+            }
             info.pushConstantRangeCount = 1;
             info.pPushConstantRanges = &range;
             if (vkCreatePipelineLayout(device, &info, nullptr, &layout) != VK_SUCCESS)
@@ -142,13 +238,10 @@ namespace amber
         if (m_impl && m_impl->window.device() != VK_NULL_HANDLE)
         {
             vkDeviceWaitIdle(m_impl->window.device());
-            m_impl->widgets.reset();
-            m_impl->scene.reset();
-            m_impl->allocator.reset();
         }
     }
 
-    void Renderer::initialize()
+    void Renderer::initialize(const theme::Theme& style)
     {
         m_impl->allocator = std::make_unique<Allocator>(
             m_impl->window.instance(),
@@ -156,11 +249,41 @@ namespace amber
             m_impl->window.device(),
             VK_API_VERSION_1_3);
         m_impl->ensureScene();
-        m_impl->createInstruments();
+        if (!style.texture.empty())
+            m_impl->loadTextures(style);
+        m_impl->createInstruments(style.shader);
+        m_impl->glow.initialize(m_impl->window.device(), *m_impl->allocator);
+        iris::Device device {
+            m_impl->window.physicalDevice(),
+            m_impl->window.device(),
+            m_impl->window.graphicsQueue(),
+            m_impl->window.graphicsQueueFamilyIndex(),
+            *m_impl->allocator
+        };
+        const char* icons[] = { style.art.c_str() };
+        m_impl->widgets = std::make_unique<iris::Widgets>(device, assets::data(), style.font,
+            std::span(icons, style.art.empty() ? 0 : 1));
+    }
+
+    void Renderer::switchTheme(const theme::Theme& style)
+    {
+        // Build before retiring the old resources so a bad shader is recoverable.
+        Renderer candidate(m_impl->window);
+        candidate.initialize(style);
+        m_impl.swap(candidate.m_impl);
     }
 
     bool Renderer::beginFrame(const Instruments& instruments)
     {
+        {
+            const auto& d = instruments;
+            auto& glow = m_impl->glow;
+            glow.plot = theme::current.pulse && d.radius > 0 ?
+                iris::Rect {int(d.x - .66f*d.radius), int(d.y + .04f*d.radius),
+                            int(1.66f*d.radius), int(.70f*d.radius)} :
+                iris::Rect {int(d.graphX), int(d.graphY), int(d.graphW), int(d.graphH)};
+            glow.plotPixels = glow.plot.h * .65f;
+        }
         // beginDraw() recreates the swapchain and publishes the new extent.
         // Rebuild the scene target after that, or fullscreen draws into the old image.
         m_impl->frame = m_impl->window.beginDraw();
@@ -202,6 +325,9 @@ namespace amber
             vkCmdSetViewport(cmd, 0, 1, &viewport);
             vkCmdSetScissor(cmd, 0, 1, &rendering.renderArea);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->pipeline);
+            if (m_impl->set)
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->layout, 0, 1,
+                    &m_impl->set, 0, nullptr);
             vkCmdPushConstants(cmd, m_impl->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(instruments), &instruments);
             vkCmdDraw(cmd, 3, 1, 0, 0);
         }
@@ -217,6 +343,17 @@ namespace amber
         return true;
     }
 
+    void Renderer::setPulse(const std::array<float, 482>& curve)
+    {
+        m_impl->glow.curve = curve;
+    }
+
+    void Renderer::glowReadout(iris::Rect area, int pixels)
+    {
+        m_impl->glow.area = area;
+        m_impl->glow.pixels = float(pixels);
+    }
+
     void Renderer::endFrame(int mouse_x, int mouse_y, const Overlay& overlay)
     {
         if (!m_impl->frame_active)
@@ -225,26 +362,15 @@ namespace amber
         VkCommandBuffer cmd = m_impl->window.commandBuffer(m_impl->frame.imageIndex());
         const VkExtent2D extent = m_impl->window.swapchainExtent();
 
-        if (!m_impl->widgets)
-        {
-            iris::Device device {
-                m_impl->window.physicalDevice(),
-                m_impl->window.device(),
-                m_impl->window.graphicsQueue(),
-                m_impl->window.graphicsQueueFamilyIndex(),
-                *m_impl->allocator
-            };
-            m_impl->widgets = std::make_unique<iris::Widgets>(device, assets::data(), theme::fontFile, theme::icons);
-        }
-
         const bool hdr = isHDR(m_impl->window.swapchain().getSurfaceFormat());
         m_impl->widgets->begin(cmd, extent, m_impl->scene->view(), VK_NULL_HANDLE,
                                m_impl->window.getContentScale(), hdr, mouse_x, mouse_y);
-        theme::apply(m_impl->widgets->colors);
+        m_impl->widgets->colors = theme::current.palette;
         if (overlay)
             overlay(*m_impl->widgets, extent);
 
         vulkan::RenderTarget& output = m_impl->widgets->end(cmd, extent, m_impl->window.swapchain().frameIndex());
+        m_impl->glow.apply(cmd, output.view(), extent);
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 0, nullptr);
 

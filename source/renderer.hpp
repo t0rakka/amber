@@ -4,6 +4,7 @@
 */
 #pragma once
 
+#include <array>
 #include <functional>
 #include <memory>
 #include <iris/widgets.hpp>
@@ -11,7 +12,9 @@
 
 namespace amber
 {
-    // Shared with data/shaders/instruments.frag. Fits the Vulkan 128-byte minimum.
+    namespace theme { struct Theme; }
+
+    // Shared with each theme’s shaders/instruments.frag. Fits the Vulkan 128-byte minimum.
     struct Instruments
     {
         float width, height, x, y;
@@ -28,9 +31,12 @@ namespace amber
         explicit Renderer(mango::vulkan::VulkanWindow& window);
         ~Renderer();
 
-        void initialize();
+        void initialize(const theme::Theme& style);
+        void switchTheme(const theme::Theme& style);
         bool beginFrame(const Instruments& instruments);
         using Overlay = std::function<void(iris::Widgets&, VkExtent2D)>;
+        void setPulse(const std::array<float, 482>& curve);
+        void glowReadout(iris::Rect area, int pixels);
         void endFrame(int mouse_x, int mouse_y, const Overlay& overlay);
         int width() const;
         int height() const;

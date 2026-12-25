@@ -1,0 +1,86 @@
+#version 450
+layout(local_size_x=16, local_size_y=16) in;
+layout(binding=0, rgba16f) uniform image2D canvas;
+layout(binding=1, std430) buffer Scratch { float curve[481]; float phase; uint rows[]; };
+layout(push_constant) uniform Params {
+    ivec2 origin, extent;
+    int vertical;
+    float height;
+    int trace;
+    vec4 core, inner, outer;
+} pc;
+
+// The digits and trace use this overbright red channel inside the crop.
+// Preserve partial coverage on the edges of the font.
+float emission(vec4 color) {
+    return clamp((color.r-.035)/1.165,0.,1.);
+}
+
+void main() {
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    if(any(greaterThanEqual(p,pc.extent))) return;
+    if(pc.vertical<0) {
+        // Distance to short line segments, including neighbours at steep joins.
+        vec2 point=vec2(p)+.5;
+        float dx=float(pc.extent.x)/480.;
+        float width=max(.58,pc.extent.y*.006);
+        int index=int(point.x/dx+phase);
+        int reach=int(ceil((width+.55)/dx));
+        float distancePx=1e6;
+        for(int i=max(0,index-reach);i<=min(479,index+reach);++i) {
+            vec2 a=vec2((float(i)-phase)*dx,(.94-.87*curve[i])*pc.extent.y);
+            vec2 v=vec2(dx,.87*(curve[i]-curve[i+1])*pc.extent.y);
+            vec2 delta=point-a;
+            float t=clamp(dot(delta,v)/dot(v,v),0.,1.);
+            distancePx=min(distancePx,length(delta-v*t));
+        }
+        vec2 tip=vec2((480.-phase)*dx,(.94-.87*curve[480])*pc.extent.y);
+        distancePx=min(distancePx,length(vec2(min(point.x-tip.x,0.),point.y-tip.y)));
+        float coverage=1.-smoothstep(width-.55,width+.55,distancePx);
+        ivec2 dst=pc.origin+p;
+        vec4 color=imageLoad(canvas,dst);
+        color.rgb+=vec3(1.20,1.42,1.72)*coverage;
+        imageStore(canvas,dst,color);
+        return;
+    }
+    vec2 sigma=max(vec2(.85,2.),pc.height*vec2(.028,.115));
+    int radius=int(ceil(3.*sigma.y));
+    vec2 sum=vec2(0), weight=vec2(0);
+    vec2 exponent=-.72134752/(sigma*sigma);
+    for(int i=-radius;i<=radius;i++) {
+        vec2 w=exp2(float(i*i)*exponent);
+        weight+=w;
+        ivec2 q=p+(pc.vertical!=0 ? ivec2(0,i) : ivec2(i,0));
+        if(any(lessThan(q,ivec2(0))) || any(greaterThanEqual(q,pc.extent))) continue;
+        if(pc.vertical==0)
+        {
+            // The halo can reach the neighbouring labels, but only digits emit.
+            if(pc.trace!=0 || abs(float(q.y)-.5*pc.extent.y)<.48*pc.height)
+                sum+=w*emission(imageLoad(canvas,pc.origin+q));
+        }
+        else
+            sum+=w*unpackHalf2x16(rows[q.y*pc.extent.x+q.x]);
+    }
+    vec2 blur=sum/weight;
+    if(pc.vertical==0) {
+        rows[p.y*pc.extent.x+p.x]=packHalf2x16(blur);
+    } else {
+        // Each invocation touches only its own output pixel in this pass.
+        ivec2 dst=pc.origin+p;
+        vec4 color=imageLoad(canvas,dst);
+        float mask=pc.trace!=0 || abs(float(p.y)-.5*pc.extent.y)<.48*pc.height ? emission(color) : 0.;
+        vec2 edge=min(vec2(p),vec2(pc.extent-1-p));
+        blur*=smoothstep(0.,.11*pc.height,min(edge.x,edge.y));
+        if(pc.trace!=0) blur*=3.1;
+        color.rgb-=mask*vec3(1.20,1.42,1.72);
+        if(pc.trace!=0) {
+            color.rgb+=pc.core.rgb*pc.core.a*mask
+                      +pc.inner.rgb*pc.inner.a*blur.x
+                      +pc.outer.rgb*pc.outer.a*blur.y;
+        } else {
+            color.rgb+=vec3(1.50,1.62,1.85)*mask
+                      +vec3(.33,2.1,5.6)*blur.x+vec3(.045,1.45,10.8)*blur.y;
+        }
+        imageStore(canvas,dst,color);
+    }
+}
