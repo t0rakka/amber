@@ -14,6 +14,26 @@ HBS is a block container over Mango's filesystem (`Path` + `File`). Large files 
 
 Drop a folder or files onto the window to compress. Choose an intent (balanced, fast extract, small archive, store only), then method and level. During compression the window shows worker activity, block progress, small-file fusion fill, live ratio, speed, ETA, and statistics.
 
+**Store incompressible raw** skips recompression for known formats. **Raw above**
+sets the largest encoded size worth keeping as a percentage of the original.
+Balanced and Fast extract use 95%, Small archive uses 98%. Unchecking the box
+tries compression even for known formats. Failed or expanding blocks still
+fall back to raw storage, and files over 2 GiB always stay raw.
+
+For split files Amber tries to keep the whole file directly mappable when
+the combined savings fall short. Pending compressed data is limited to 64 MiB
+per archive. At the limit the writer commits the split layout and continues.
+
+**Verify after compression** is off by default. When enabled, Amber closes the
+partial archive and reads it back before publishing it. It compares all bytes
+against the CRC32C computed during writing. Cancellation or a mismatch discards
+the partial archive. Readback can hit the OS cache and cannot guarantee durable
+storage after power loss.
+
+Amber writes HBS 1.1 and reads 1.0 and 1.1. Version 1.1 protects the index,
+stored blocks and complete payload with CRC32C. Older tools reject 1.1 archives.
+Rebuild Amber against the updated Mango headers and library together.
+
 Drop an `.hbs`, `.zip`, `.7z`, `.rar`, `.iso`, or other Mango container to enter decompress mode. HBS uses the fast block decoder. Other containers extract per file through the container index. **Verify archive** checks available checksums. Files without a usable checksum are reported as skipped.
 
 Compression, extraction and verification leave a report on screen. Press Enter or Esc to dismiss it. After extraction or verification this returns to the archive contents, where individual results are shown. Existing output names are preserved by choosing a numbered archive or extraction folder.

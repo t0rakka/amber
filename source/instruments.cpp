@@ -47,6 +47,9 @@ namespace amber
 
         const auto& job = m_result;
         auto& m = m_meter;
+        const bool readback = job.phase == Phase::Verifying && job.readback_started;
+        // The meter's byte counter must remain monotonic across the phase change.
+        const u64 processed = job.bytes_done + job.readback_done;
         const u64 time = job.elapsed_ms;
         const double dt = double(time - m.lastTime) / 1000;
         m.lastTime = time;
@@ -65,8 +68,8 @@ namespace amber
             }
             if (time <= 320)
                 start = {};
-            const double speed = rate(job.bytes_done - start.bytes, time - start.time);
-            m.history[m.count++ % 32] = {time, job.bytes_done, speed};
+            const double speed = rate(processed - start.bytes, time - start.time);
+            m.history[m.count++ % 32] = {time, processed, speed};
         }
         const double current = m.count ? m.history[(m.count-1) % 32].speed : 0;
         m.peak = std::max(m.peak, current);
@@ -93,7 +96,7 @@ namespace amber
         }
         dial.peak = float(m.peak / m.range);
         dial.fraction = float(job.fraction);
-        dial.mode = report ? -1 : m_job_kind == JobKind::Extract ? 2 : m_job_kind == JobKind::Verify ? 3 : 1;
+        dial.mode = report ? -1 : m_job_kind == JobKind::Extract ? 2 : (readback || m_job_kind == JobKind::Verify) ? 3 : 1;
 
         // Reserve the bottom strip for history, worker activity and actions.
         const float top = 60 * dpi;
@@ -141,6 +144,15 @@ namespace amber
             ui.label(x + int(std::sin(a)*radius*.695), y - int(std::cos(a)*radius*.695),
                 fmt::format("{:.0f}", m_meter.range * i / 10), c.white, compact ? 9 : 12, true);
         }
+        if (m_screen == Screen::Working && m_job_kind == JobKind::Compress &&
+            (m_result.phase == Phase::Scanning || m_result.phase == Phase::Planning))
+        {
+            ui.label(x, y + int(.274f*radius), fmt::format("{}", m_result.files), c.white, points, true);
+            ui.label(x, y + int(.449f*radius), "FILES", c.yellow, compact ? 10 : 14, true);
+            ui.label(x, y + int(.71f*radius), m_result.phase == Phase::Scanning ? "SCANNING" : "PLANNING",
+                     theme::cyan, compact ? 9 : 12, true);
+            return;
+        }
         ui.label(x, y + int(.274f*radius), fmt::format("{:.0f}", m_meter.needle), c.white, points, true);
         ui.label(x, y + int(.449f*radius), "MiB/s", c.yellow, compact ? 10 : 14, true);
         ui.label(x, y + int(.71f*radius), m_screen == Screen::Report ? "AVERAGE" : "LIVE", theme::cyan, compact ? 9 : 12, true);
@@ -152,9 +164,10 @@ namespace amber
         const auto& c = ui.colors;
         const auto& d = m_instruments;
         const int margin = px(24);
-        const bool compress = m_job_kind == JobKind::Compress;
+        const bool readback = snap.phase == Phase::Verifying && snap.readback_started;
+        const bool compress = m_job_kind == JobKind::Compress && !readback;
         const bool cancelling = m_job.progress().cancelled();
-        drawHeader(ui, width, compress ? "COMPRESS" : m_job_kind == JobKind::Verify ? "VERIFY" : "EXTRACT", snap.archive);
+        drawHeader(ui, width, compress ? "COMPRESS" : (readback || m_job_kind == JobKind::Verify) ? "VERIFY" : "EXTRACT", snap.archive);
         drawDial(ui);
 
         if (d.radius > 0)
@@ -172,7 +185,7 @@ namespace amber
                 ui.caption({x,y+px(22),w,px(29)}, text, c.white, w < px(155) ? 16 : 22);
             };
             const int right = width - margin - w;
-            value(margin,top,"PROCESSED",formatBytes(snap.bytes_done),theme::cyan);
+            value(margin,top,"PROCESSED",formatBytes(readback ? snap.readback_done : snap.bytes_done),theme::cyan);
             value(right,top,"PROGRESS",fmt::format("{:.1f} %", snap.fraction*100),c.yellow);
             value(margin,low,"PEAK",speedText(m_meter.peak),theme::cyan);
             if (compress)
@@ -181,7 +194,7 @@ namespace amber
                 value(right,low,payload.c_str(),formatBytes(snap.bytes_out),c.yellow);
             }
             else
-                value(right,low,"TOTAL",formatBytes(snap.bytes_in),c.yellow);
+                value(right,low,"TOTAL",formatBytes(readback ? snap.bytes_out : snap.bytes_in),c.yellow);
         }
         else
             ui.caption({margin,px(52),width-2*margin,px(30)},

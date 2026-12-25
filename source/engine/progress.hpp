@@ -84,12 +84,14 @@ namespace amber
         size_t files = 0;
     };
 
+    using SourceChanges = std::vector<mango::filesystem::hbs::SourceChange>;
+
     struct ProgressSnapshot
     {
         Phase phase = Phase::Idle;
         std::string message;
         std::string error;
-        std::shared_ptr<const std::vector<std::string>> changes;
+        std::shared_ptr<const SourceChanges> changes;
         size_t accepted_changes = 0;
         std::string archive;
         std::string method;
@@ -103,6 +105,9 @@ namespace amber
         u64 elapsed_ms = 0;
         u64 scan_ms = 0;
         u64 compress_ms = 0;
+        u64 readback_done = 0;
+        u64 readback_ms = 0;
+        bool readback_started = false;
 
         double ratio = 1.0;
         double speed_mbs = 0;
@@ -153,12 +158,14 @@ namespace amber
         int acquireWorker(size_t block_index, std::string label);
         void releaseWorker(int slot);
         void setBlockState(size_t index, BlockState state);
+        void setWritten(u64 input, u64 payload);
         void completeBlock(size_t index, u64 uncompressed, u64 compressed, BlockState state);
         void addBytesOut(u64 bytes);
         void setBytesOut(u64 bytes);
         void setExtract(u64 done, u64 total);
         void finishRead(bool extract, std::string destination);
         ProgressSnapshot takeResult();
+        void readback(u64 done, u64 total);
         void setTimes(u64 scan_ms, u64 compress_ms);
         void setUtilization(std::vector<float> values);
         void setVerifyReport(VerifyReport report);
@@ -167,7 +174,7 @@ namespace amber
         ProgressSnapshot snapshot() const;
         bool cancelled() const { return m_cancel.load(std::memory_order_relaxed); }
         void cancel();
-        bool reviewChanges(std::vector<std::string> changes);
+        bool reviewChanges(const SourceChanges& changes);
         void acceptChanges();
 
     private:
@@ -179,6 +186,7 @@ namespace amber
         void noteBlock(size_t index, BlockState state);
         std::atomic<bool> m_cancel { false };
         u64 m_started_ms = 0;
+        u64 m_readback_start = 0;
         bool m_frozen = false;
     };
 

@@ -26,7 +26,7 @@ namespace amber
             if (m_result.phase == Phase::Scanning || m_result.phase == Phase::Planning ||
                 m_result.phase == Phase::Indexing)
                 cue = Cue::Scan;
-            else if (m_job_kind == JobKind::Verify)
+            else if (m_result.phase == Phase::Verifying || m_job_kind == JobKind::Verify)
                 cue = Cue::Verify;
             else if (m_job_kind == JobKind::Extract)
                 cue = Cue::Extract;

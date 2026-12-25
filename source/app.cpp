@@ -227,7 +227,7 @@ namespace amber
 
         m_inputs = std::move(inputs);
         m_output = availablePath(defaultArchivePath(m_inputs), true);
-        m_options = applyIntent(Intent::Balanced, {});
+        m_options = applyIntent(Intent::Balanced, m_options);
         auto it = std::find(m_methods.begin(), m_methods.end(), m_options.method);
         m_method_index = it == m_methods.end() ? 0 : int(it - m_methods.begin());
         m_scan_is_archive = false;
@@ -482,9 +482,21 @@ namespace amber
                 }
                 if (m_options.store_threshold && m_store_toggle.contains(x, y))
                 {
-                    // Mango reserves zero for storing every block uncompressed.
-                    m_options.store_threshold = m_options.store_threshold < 100 ? 100 :
-                        (m_options.intent == Intent::SmallArchive ? 98 : 95);
+                    m_options.keep_raw = !m_options.keep_raw;
+                    requestRedraw();
+                    return;
+                }
+                if (m_verify_write.contains(x, y))
+                {
+                    m_options.verify_write = !m_options.verify_write;
+                    requestRedraw();
+                    return;
+                }
+                if (m_options.keep_raw && m_options.store_threshold &&
+                    (m_threshold_minus.contains(x, y) || m_threshold_plus.contains(x, y)))
+                {
+                    const int delta = m_threshold_plus.contains(x, y) ? 1 : -1;
+                    m_options.store_threshold = std::clamp(int(m_options.store_threshold) + delta, 1, 100);
                     requestRedraw();
                     return;
                 }
@@ -767,7 +779,7 @@ namespace amber
         y += px(22);
         const auto preset = applyIntent(m_options.intent, {});
         const bool custom = preset.method != m_options.method || preset.level != m_options.level ||
-                            preset.store_threshold != m_options.store_threshold;
+                            preset.store_threshold != m_options.store_threshold || !m_options.keep_raw;
         m_intent_btns.assign(4, {});
         const char* intents[] = { "Balanced", "Fast extract", "Small archive", "Store only" };
         const int intent_w = (width - px(48) - px(18)) / 4;
@@ -800,11 +812,22 @@ namespace amber
         ui.label(px(128), y + px(14), fmt::format("{}", m_options.level), c.white, 14, true);
         theme::button(ui, m_level_plus, "+", false, m_options.store_threshold && m_options.level < 10, 14);
 
-        m_store_toggle = { px(220), y, px(220), px(28) };
-        if (m_options.store_threshold)
-            theme::button(ui, m_store_toggle, "Keep poorly compressed raw", m_options.store_threshold < 100, true, 12);
-        else
-            ui.caption(m_store_toggle, "Compression disabled", c.muted, 12);
+        const bool codec = m_options.store_threshold != 0;
+        const bool threshold = codec && m_options.keep_raw;
+        ui.label(px(216), y + px(12), "Raw above", threshold ? c.muted : c.quiet, 12);
+        m_threshold_minus = { px(294), y, px(32), px(28) };
+        m_threshold_plus = { px(386), y, px(32), px(28) };
+        theme::button(ui, m_threshold_minus, "−", false, threshold && m_options.store_threshold > 1, 14);
+        theme::button(ui, m_threshold_plus, "+", false, threshold && m_options.store_threshold < 100, 14);
+        ui.label(px(356), y + px(14), threshold ? fmt::format("{}%", m_options.store_threshold) : "—",
+                 threshold ? c.white : c.quiet, 14, true);
+
+        y += px(36);
+        const int half = (width - px(56)) / 2;
+        m_store_toggle = {px(24), y, half, px(30)};
+        m_verify_write = {px(32) + half, y, half, px(30)};
+        theme::checkbox(ui, m_store_toggle, "Store incompressible raw", m_options.keep_raw, codec);
+        theme::checkbox(ui, m_verify_write, "Verify after compression", m_options.verify_write);
 
         m_compress_btn = { px(24), height - px(64), px(160), px(36) };
         m_cancel_btn = { px(196), height - px(64), px(120), px(36) };
@@ -830,11 +853,17 @@ namespace amber
         {
             m_review_columns = columns;
             m_review_lines.clear();
+            auto append = [&](const std::string& value, bool reason)
+            {
+                const auto text = utf32_from_utf8(value);
+                const size_t width = reason && columns > 2 ? columns - 2 : columns;
+                for (size_t i = 0; i < text.size(); i += width)
+                    m_review_lines.push_back({utf8_from_utf32(text.substr(i, width)), reason});
+            };
             for (const auto& change : changes)
             {
-                const auto text = utf32_from_utf8(change);
-                for (size_t i = 0; i < text.size(); i += columns)
-                    m_review_lines.push_back(utf8_from_utf32(text.substr(i, columns)));
+                append(change.filename, false);
+                append(change.reason, true);
             }
         }
         const int y = px(144);
@@ -847,7 +876,9 @@ namespace amber
         for (int i = 0; i < visible && first + i < total; ++i)
         {
             ui.canvas.draw({x, y + i*h, w, h}, c.panel);
-            ui.label(x + px(8), y + i*h + px(3), m_review_lines[first+i], c.white, 13);
+            const auto& line = m_review_lines[first+i];
+            ui.label(x + px(line.reason ? 24 : 8), y + i*h + px(3), line.text,
+                     line.reason ? c.yellow : c.white, line.reason ? 12 : 13);
         }
         ui.scrollbar(m_list_bar, {x + w - px(8), y, px(6), visible*h}, m_list_offset, visible, limit);
         m_accept_btn = {x, height - px(48), px(156), px(32)};
@@ -877,7 +908,7 @@ namespace amber
         int y = top + px(46);
         auto row = [&](const char* name, const std::string& value)
         {
-            const int h = std::clamp((height - top - px(110))/10, px(20), px(36));
+            const int h = std::clamp((height - top - px(110))/(compress ? 13 : 10), px(20), px(36));
             if (y + h > height - px(60))
                 return;
             ui.canvas.draw({left, y, w, h - 1}, c.panel);
@@ -909,6 +940,8 @@ namespace amber
         }
         else if (!success || (!compress && !extract && !r.verify.checked))
             row("Status", r.message);
+        if (success && r.readback_started)
+            row("Readback", fmt::format("CRC32C passed    {}    {}", formatBytes(r.readback_done), formatDuration(r.readback_ms)));
         if (success && r.accepted_changes)
             row("Accepted", fmt::format("{} source changes", r.accepted_changes));
         if (extract || compress)

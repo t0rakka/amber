@@ -145,6 +145,11 @@ namespace amber
                 m_progress.setBlockState(block, state);
             }
 
+            void onWriteProgress(u64 input, u64 payload) override
+            {
+                m_progress.setWritten(input, payload);
+            }
+
             void onBlock(size_t block, u64 uncompressed, u64 compressed, Result result) override
             {
                 BlockState state = BlockState::Done;
@@ -207,6 +212,7 @@ namespace amber
     CompressOptions applyIntent(Intent intent, CompressOptions options)
     {
         options.intent = intent;
+        options.keep_raw = true;
         switch (intent)
         {
             case Intent::Balanced:
@@ -261,23 +267,24 @@ namespace amber
         hbs::WriteOptions write_options;
         write_options.method = options.method;
         write_options.level = options.level;
-        write_options.store_threshold = options.store_threshold;
-        write_options.isStored = [] (const std::string& filename, u64)
+        write_options.store_threshold = options.keep_raw ? options.store_threshold : 100;
+        if (options.verify_write)
         {
-            return isStoreFormat(filename);
+            write_options.verifyWrite = [&](u64 done, u64 total)
+            {
+                progress.readback(done, total);
+                return !progress.cancelled();
+            };
+        }
+        write_options.isStored = [&] (const std::string& filename, u64)
+        {
+            return options.keep_raw && isStoreFormat(filename);
         };
 
         ProgressObserver observer(progress);
-        auto review = [&](const std::vector<hbs::SourceChange>& changes)
+        auto review = [&](const SourceChanges& changes)
         {
-            std::vector<std::string> lines;
-            lines.reserve(changes.size());
-            for (const auto& change : changes)
-            {
-                const bool removed = change.kind == hbs::SourceChange::Kind::Removed;
-                lines.push_back(fmt::format("{}    {}", removed ? "Removed" : "Modified", change.filename));
-            }
-            return progress.reviewChanges(std::move(lines));
+            return progress.reviewChanges(changes);
         };
         const hbs::WriteResult result = hbs::writeArchive(archive, inputs, write_options, &observer, review);
 

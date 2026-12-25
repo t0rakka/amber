@@ -72,11 +72,11 @@ namespace amber
         }
     }
 
-    bool Progress::reviewChanges(std::vector<std::string> changes)
+    bool Progress::reviewChanges(const SourceChanges& changes)
     {
         std::unique_lock lock(m_mutex);
         const auto start = mango::Time::ms();
-        m_state.changes = std::make_shared<const std::vector<std::string>>(std::move(changes));
+        m_state.changes = std::make_shared<const SourceChanges>(changes);
         m_state.elapsed_ms = start - m_started_ms;
         m_frozen = true;
         m_decision.wait(lock, [&] { return cancelled() || m_state.accepted_changes; });
@@ -261,12 +261,15 @@ namespace amber
         }
 
         ++m_state.blocks_done;
-        // The reader publishes actual file bytes through onUpdate. Block
-        // notifications may race that update and include unused block space.
-        if (m_state.phase == Phase::Extracting || m_state.phase == Phase::Verifying)
-            return;
-        m_state.bytes_done += uncompressed;
-        m_state.bytes_out += compressed;
+        // Reader and writer report bytes separately. Fused blocks can
+        // represent hundreds of MiB already counted by the progress callback.
+    }
+
+    void Progress::setWritten(u64 input, u64 payload)
+    {
+        std::lock_guard lock(m_mutex);
+        m_state.bytes_done = input;
+        m_state.bytes_out = payload;
 
         const u64 total = std::max<u64>(1, m_state.bytes_in);
         m_state.fraction = std::min(1.0, double(m_state.bytes_done) / double(total));
@@ -307,6 +310,25 @@ namespace amber
             m_state.eta_s = ((total - done) / 1024.0 / 1024.0) / m_state.speed_mbs;
         else
             m_state.eta_s = 0;
+    }
+
+    void Progress::readback(u64 done, u64 total)
+    {
+        std::lock_guard lock(m_mutex);
+        const u64 now = mango::Time::ms();
+        if (!done)
+        {
+            m_readback_start = now;
+            m_state.readback_started = true;
+            m_state.phase = Phase::Verifying;
+            m_state.message = "Verifying written archive";
+            m_state.bytes_out = total;
+        }
+        m_state.readback_ms = now - m_readback_start;
+        m_state.readback_done = done;
+        m_state.fraction = total ? double(done) / total : 1.0;
+        m_state.speed_mbs = m_state.readback_ms ? done * 1000.0 / (1048576.0 * m_state.readback_ms) : 0;
+        m_state.eta_s = done ? (total - done) * double(m_state.readback_ms) / (1000.0 * done) : 0;
     }
 
     void Progress::setTimes(u64 scan_ms, u64 compress_ms)

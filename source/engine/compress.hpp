@@ -26,6 +26,8 @@ namespace amber
         int level = 6;
         size_t store_threshold = 95;
         Intent intent = Intent::Balanced;
+        bool verify_write = false;
+        bool keep_raw = true;
     };
 
     struct InputScan

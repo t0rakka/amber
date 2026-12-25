@@ -40,6 +40,21 @@ namespace amber::theme
         canvas.draw({r.x+1,r.y+1,r.w-2,r.h/2}, tint);
     }
 
+    inline void checkbox(iris::Widgets& ui, iris::Rect r, std::string_view text, bool checked, bool enabled = true)
+    {
+        auto px = [&](int n) { return ui.px(n); };
+        const auto& c = ui.colors;
+        const auto tint = !enabled ? c.quiet : ui.hot(r) ? cyan : checked ? accent : c.muted;
+        glass(ui, r, tint);
+        const int x = r.x + px(9);
+        const int y = r.y + r.h / 2;
+        ui.canvas.draw({x, y-px(7), px(14), px(14)}, tint);
+        ui.canvas.draw({x+px(1), y-px(6), px(12), px(12)}, c.ink);
+        if (checked)
+            ui.canvas.draw({x+px(3), y-px(4), px(8), px(8)}, tint);
+        ui.caption({x+px(22), r.y, r.w-px(35), r.h}, text, !enabled ? c.quiet : checked ? c.yellow : c.white, 12);
+    }
+
     inline void button(iris::Widgets& ui, iris::Rect r, std::string_view text,
                        bool active, bool enabled = true, int points = 13)
     {

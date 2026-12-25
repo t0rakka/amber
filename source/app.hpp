@@ -149,7 +149,12 @@ namespace amber
         double m_list_offset = 0;
         iris::Scrollbar m_list_bar;
         size_t m_review_columns = 0;
-        std::vector<std::string> m_review_lines;
+        struct ReviewLine
+        {
+            std::string text;
+            bool reason;
+        };
+        std::vector<ReviewLine> m_review_lines;
         iris::Rect m_accept_btn {};
 
         iris::Rect m_drop {};
@@ -163,5 +168,8 @@ namespace amber
         std::vector<iris::Rect> m_intent_btns;
         std::vector<iris::Rect> m_method_btns;
         iris::Rect m_store_toggle {};
+        iris::Rect m_verify_write {};
+        iris::Rect m_threshold_minus {};
+        iris::Rect m_threshold_plus {};
     };
 }
