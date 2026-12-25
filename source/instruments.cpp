@@ -109,6 +109,9 @@ namespace amber
         dial.fraction = float(job.fraction);
         dial.mode = report ? -1 : m_job_kind == JobKind::Extract ? 2 : (readback || m_job_kind == JobKind::Verify) ? 3 : 1;
 
+        if (!report && m_job_kind == JobKind::Compress && m_options.format != OutputFormat::Hbs)
+            dial.mode = -1; // throughput, without the HBS block animation
+
         // Reserve the bottom strip for history, worker activity and actions.
         const float top = 60 * dpi;
         const float bottom = h - (report ? 76 : 174) * dpi;
@@ -261,7 +264,19 @@ namespace amber
             ui.caption({margin,px(52),width-2*margin,px(30)},
                 fmt::format("{}    {:.1f}%    {}",snap.message,snap.fraction*100,speedText(m_meter.needle)),c.white,14);
 
-        if (d.graphW > 0)
+        if (d.graphW > 0 && m_job_kind == JobKind::Compress && m_options.format != OutputFormat::Hbs)
+        {
+            const int y = height - px(164);
+            const int w = width/2 - margin;
+            ui.caption({margin, y, w, px(20)}, m_options.format == OutputFormat::Zip ?
+                "ZIP    /    PER FILE" : "7z    /    NON-SOLID", theme::current.secondary, 12);
+            ui.caption({margin, y + px(28), w, px(24)},
+                fmt::format("{} files    /    {}", snap.files, formatBytes(snap.bytes_in)), c.white, 14);
+            drawBar(ui, {margin, y + px(62), w, px(6)}, float(snap.fraction), theme::current.secondary);
+            ui.caption({int(d.graphX), y, int(d.graphW), px(20)},
+                "THROUGHPUT    /    AVG   " + speedText(snap.speed_mbs), theme::current.secondary, 12);
+        }
+        else if (d.graphW > 0)
         {
             int y = height - px(164);
             const int w = width/2 - margin;

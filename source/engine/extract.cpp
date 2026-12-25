@@ -3,6 +3,7 @@
     Copyright (C) 2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
 #include "extract.hpp"
+#include "archive.hpp"
 #include "inspect.hpp"
 #include "formats.hpp"
 
@@ -236,6 +237,24 @@ namespace amber
             std::vector<GenericEntry> entries;
             collectGeneric(root, root.pathname(), entries);
 
+            const bool zip = check_checksums && lowerExtension(archive) == ".zip";
+            if (zip)
+            {
+                auto sums = archive::zipChecksums(archive);
+                for (auto& entry : entries)
+                {
+                    if (entry.folder)
+                        continue;
+                    auto it = sums.find(entry.name);
+                    if (it == sums.end())
+                        MANGO_EXCEPTION("Missing ZIP checksum: {}", entry.name);
+                    entry.checksum = it->second;
+                    sums.erase(it);
+                }
+                if (!sums.empty())
+                    MANGO_EXCEPTION("ZIP directory contains unreadable files.");
+            }
+
             u64 total_bytes = 0;
             u64 file_count = 0;
             u64 folder_count = 0;
@@ -292,7 +311,7 @@ namespace amber
                 result.name = entry.name;
                 result.expected = entry.checksum;
                 result.size = entry.size;
-                if (check_checksums && entry.checksum)
+                if (check_checksums && (zip || entry.checksum))
                 {
                     result.actual = crc32(0, memory);
                     result.checked = true;

@@ -50,10 +50,11 @@ namespace amber
             return {};
         }
 
-        std::string defaultArchivePath(const std::vector<std::string>& inputs)
+        std::string defaultArchivePath(const std::vector<std::string>& inputs, OutputFormat format)
         {
+            const std::string ext = format == OutputFormat::Zip ? ".zip" : format == OutputFormat::SevenZip ? ".7z" : ".hbs";
             if (inputs.empty())
-                return "result.hbs";
+                return "result" + ext;
 
             std::filesystem::path first(stripSlash(inputs.front()));
             std::error_code error;
@@ -63,13 +64,13 @@ namespace amber
                 auto name = first.filename().string();
                 if (name.empty() || name == ".")
                     name = "archive";
-                return (parent / (name + ".hbs")).string();
+                return (parent / (name + ext)).string();
             }
 
             auto parent = first.parent_path();
             if (inputs.size() == 1)
-                return (parent / (first.stem().string() + ".hbs")).string();
-            return (parent / "result.hbs").string();
+                return (parent / (first.stem().string() + ext)).string();
+            return (parent / ("result" + ext)).string();
         }
 
         std::string availablePath(const std::string& name, bool archive)
@@ -115,12 +116,21 @@ namespace amber
         : m_window(window)
         , m_renderer(renderer)
     {
-        for (const Compressor& compressor : getCompressors())
-            m_methods.push_back(compressor.name);
+    }
 
-        auto it = std::find(m_methods.begin(), m_methods.end(), m_options.method);
-        if (it != m_methods.end())
-            m_method_index = int(it - m_methods.begin());
+    void App::selectFormat(OutputFormat format)
+    {
+        m_options = m_savedOptions[int(format)];
+        m_methods.clear();
+        m_method_btns.clear();
+        for (const Compressor& codec : getCompressors())
+        {
+            if (supportsCodec(format, codec.name))
+                m_methods.push_back(codec.name);
+        }
+        if (std::find(m_methods.begin(), m_methods.end(), m_options.method) == m_methods.end())
+            m_options = applyIntent(Intent::StoreOnly, m_options);
+        m_output = availablePath(defaultArchivePath(m_inputs, format), true);
     }
 
     App::~App()
@@ -227,10 +237,13 @@ namespace amber
             m_scan_thread.join();
 
         m_inputs = std::move(inputs);
-        m_output = availablePath(defaultArchivePath(m_inputs), true);
-        m_options = applyIntent(Intent::Balanced, m_options);
-        auto it = std::find(m_methods.begin(), m_methods.end(), m_options.method);
-        m_method_index = it == m_methods.end() ? 0 : int(it - m_methods.begin());
+        for (int i = 0; i < 3; ++i)
+        {
+            m_savedOptions[i] = m_options;
+            m_savedOptions[i].format = OutputFormat(i);
+            m_savedOptions[i] = applyIntent(Intent::Balanced, m_savedOptions[i]);
+        }
+        selectFormat(OutputFormat::Hbs);
         m_scan_is_archive = false;
         m_scan_label = "Scanning files";
         m_scan_error.clear();
@@ -304,9 +317,7 @@ namespace amber
     {
         if (m_inputs.empty())
             return;
-        if (m_method_index >= 0 && m_method_index < int(m_methods.size()))
-            m_options.method = m_methods[size_t(m_method_index)];
-        m_output = availablePath(defaultArchivePath(m_inputs), true);
+        m_output = availablePath(defaultArchivePath(m_inputs, m_options.format), true);
         m_list_offset = 0;
         m_list_bar = {};
         m_review_columns = 0;
@@ -449,14 +460,25 @@ namespace amber
 
             if (m_screen == Screen::CompressDialog)
             {
+                for (int i = 0; i < 3; ++i)
+                {
+                    if (m_format_btns[i].contains(x, y))
+                    {
+                        m_savedOptions[int(m_options.format)] = m_options;
+                        m_savedOptions[i].verify_write = m_options.verify_write;
+                        selectFormat(OutputFormat(i));
+                        requestRedraw();
+                        return;
+                    }
+                }
                 for (size_t i = 0; i < m_intent_btns.size(); ++i)
                 {
                     if (m_intent_btns[i].contains(x, y))
                     {
-                        m_options = applyIntent(Intent(i), m_options);
-                        auto it = std::find(m_methods.begin(), m_methods.end(), m_options.method);
-                        if (it != m_methods.end())
-                            m_method_index = int(it - m_methods.begin());
+                        auto preset = applyIntent(Intent(i), m_options);
+                        if (std::find(m_methods.begin(), m_methods.end(), preset.method) == m_methods.end())
+                            return;
+                        m_options = preset;
                         requestRedraw();
                         return;
                     }
@@ -465,7 +487,6 @@ namespace amber
                 {
                     if (m_method_btns[i].contains(x, y))
                     {
-                        m_method_index = int(i);
                         m_options.method = m_methods[i];
                         if (m_options.method == "none")
                             m_options = applyIntent(Intent::StoreOnly, m_options);
@@ -475,19 +496,20 @@ namespace amber
                             m_options = applyIntent(Intent::Balanced, m_options);
                             m_options.method = method;
                         }
+                        m_options.level = std::clamp(m_options.level, m_options.minLevel(), m_options.maxLevel());
                         requestRedraw();
                         return;
                     }
                 }
                 if (m_options.store_threshold && m_level_minus.contains(x, y))
                 {
-                    m_options.level = std::max(0, m_options.level - 1);
+                    m_options.level = std::max(m_options.minLevel(), m_options.level - 1);
                     requestRedraw();
                     return;
                 }
                 if (m_options.store_threshold && m_level_plus.contains(x, y))
                 {
-                    m_options.level = std::min(10, m_options.level + 1);
+                    m_options.level = std::min(m_options.maxLevel(), m_options.level + 1);
                     requestRedraw();
                     return;
                 }
@@ -800,7 +822,22 @@ namespace amber
         if (wide)
             width = int(width * .594f);
         const int space = std::clamp((height - px(616))/5, 0, px(36));
-        int y = px(74) + space;
+        const char* formats[] = { "HBS", "ZIP", "7z" };
+        const int strideFormat = std::min(px(108), (width - px(146)) / 3);
+        int y = px(78) + space;
+        for (int i = 0; i < 3; ++i)
+        {
+            auto& box = m_format_btns[i];
+            box = { width - px(18) - (3 - i) * strideFormat, y - px(16), strideFormat - px(6), px(30) };
+            theme::button(ui, box, formats[i], false, true, 13);
+            const int inset = std::max(1, px(1));
+            const int x = box.x + px(6);
+            const int top = box.y + (box.h - px(10)) / 2;
+            ui.canvas.draw({x, top, px(10), px(10)}, c.ink);
+            if (i == int(m_options.format))
+                ui.canvas.draw({x + inset, top + inset, px(10) - 2*inset, px(10) - 2*inset},
+                               iris::Color(.12f, .94f, .28f, 1));
+        }
         ui.label(px(24), y, "01    /    SOURCE", theme::current.secondary, 12);
         y += px(22);
         const size_t show = std::min(m_inputs.size(), size_t(std::clamp((height - px(520)) / px(20), 1, 4)));
@@ -824,7 +861,7 @@ namespace amber
         y += space;
         ui.label(px(24), y, "02    /    PRESET", theme::current.secondary, 12);
         y += px(22);
-        const auto preset = applyIntent(m_options.intent, {});
+        const auto preset = applyIntent(m_options.intent, m_options);
         const bool custom = preset.method != m_options.method || preset.level != m_options.level ||
                             preset.store_threshold != m_options.store_threshold || !m_options.keep_raw;
         m_intent_btns.assign(4, {});
@@ -833,10 +870,18 @@ namespace amber
         for (int i = 0; i < 4; ++i)
         {
             m_intent_btns[size_t(i)] = { px(24) + i * (intent_w + px(6)), y, intent_w, px(32) };
-            theme::button(ui, m_intent_btns[size_t(i)], intents[i], !custom && int(m_options.intent) == i, true, 12);
+            const auto candidate = applyIntent(Intent(i), m_options);
+            bool available = std::find(m_methods.begin(), m_methods.end(), candidate.method) != m_methods.end();
+            const auto label = i == 1 && m_options.format != OutputFormat::Hbs ? "Fast encode" : intents[i];
+            theme::button(ui, m_intent_btns[size_t(i)], label, !custom && int(m_options.intent) == i, available, 12);
         }
         y += px(50);
-        ui.label(px(24), y, custom ? "Custom settings" : intentHint(m_options.intent), c.muted, 12);
+        const char* hint = custom ? "Custom settings" : intentHint(m_options.intent);
+        if (m_options.format == OutputFormat::Zip)
+            hint = m_options.method == "zlib" ? "zlib encoder   /   Standard ZIP Deflate" : "Compatible ZIP   /   Deflate or Store";
+        if (m_options.format == OutputFormat::SevenZip)
+            hint = m_options.method == "zstd" ? "Requires a 7z reader with Zstandard support" : "Non-solid 7z   /   One stream per file";
+        ui.label(px(24), y, hint, c.muted, 12);
         y += px(28);
 
         y += space;
@@ -848,16 +893,18 @@ namespace amber
         for (size_t i = 0; i < m_methods.size(); ++i)
         {
             m_method_btns[i] = {px(24) + int(i%columns)*stride, y + int(i/columns)*px(36), stride-px(6), px(30)};
-            theme::button(ui, m_method_btns[i], m_methods[i], int(i) == m_method_index, true, 12);
+            const auto label = m_options.format != OutputFormat::Hbs && m_methods[i] == "none" ?
+                (m_options.format == OutputFormat::Zip ? "Store" : "Copy") : m_methods[i];
+            theme::button(ui, m_method_btns[i], label, m_methods[i] == m_options.method, true, 12);
         }
         y += int((m_methods.size()+columns-1)/columns)*px(36)+px(12);
 
         ui.label(px(24), y + px(12), "Level", c.muted, 12);
         m_level_minus = { px(80), y, px(32), px(28) };
         m_level_plus = { px(160), y, px(32), px(28) };
-        theme::button(ui, m_level_minus, "−", false, m_options.store_threshold && m_options.level > 0, 14);
+        theme::button(ui, m_level_minus, "−", false, m_options.store_threshold && m_options.level > m_options.minLevel(), 14);
         ui.label(px(128), y + px(14), fmt::format("{}", m_options.level), c.white, 14, true);
-        theme::button(ui, m_level_plus, "+", false, m_options.store_threshold && m_options.level < 10, 14);
+        theme::button(ui, m_level_plus, "+", false, m_options.store_threshold && m_options.level < m_options.maxLevel(), 14);
 
         const bool codec = m_options.store_threshold != 0;
         const bool threshold = codec && m_options.keep_raw;
@@ -1019,7 +1066,8 @@ namespace amber
                 if (r.bytes_in)
                     row("Size ratio", fmt::format("{:.1f}% of original", 100.0 * r.bytes_out / r.bytes_in));
             }
-            row("Method", r.method == "none" ? "Store only" : fmt::format("{}    level {}", r.method, r.level));
+            row("Method", r.method == "none" ? "Store only" :
+                fmt::format("{}    level {}", r.method, r.level));
             row("Timing", fmt::format("Scan  {}    Write  {}", formatDuration(r.scan_ms), formatDuration(r.compress_ms)));
         }
         if (m_meter.peak > 0)

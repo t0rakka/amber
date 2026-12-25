@@ -4,6 +4,7 @@
 */
 #include "compress.hpp"
 #include "formats.hpp"
+#include "archive.hpp"
 
 #include <fmt/format.h>
 #include <mango/filesystem/hbs.hpp>
@@ -236,6 +237,13 @@ namespace amber
                 options.store_threshold = 0;
                 break;
         }
+        if (intent != Intent::StoreOnly && options.format != OutputFormat::Hbs)
+        {
+            options.method = options.format == OutputFormat::Zip ? "deflate" :
+                intent == Intent::SmallArchive ? "lzma2" : "lzma";
+            if (intent == Intent::FastDecompress)
+                options.level = 2;
+        }
         return options;
     }
 
@@ -263,6 +271,9 @@ namespace amber
     {
         progress.setArchive(archive);
         progress.setMethod(options.method, options.level);
+
+        if (options.format != OutputFormat::Hbs)
+            return archive::write(inputs, archive, options, progress);
 
         hbs::WriteOptions write_options;
         write_options.method = options.method;

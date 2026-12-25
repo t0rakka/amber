@@ -1,6 +1,6 @@
 # Amber
 
-HBS archive tool built on [MANGO](https://github.com/t0rakka/mango) and [Iris](https://github.com/t0rakka/iris). Amber creates, inspects, verifies, and extracts `.hbs` archives — the same container `mango-compress` and `mango-decompress` write and read.
+Amber creates, inspects, verifies and extracts HBS, ZIP and 7z archives using [Mango](https://github.com/t0rakka/mango) and [Iris](https://github.com/t0rakka/iris).
 
 HBS is a block container over Mango's filesystem (`Path` + `File`). Large files split into 4 MB macro-blocks that compress and decompress in parallel. Files smaller than 64 KB fuse into 2 MB blocks. The mapper keeps a decompressed-block cache so archives can be browsed without extracting.
 
@@ -12,12 +12,33 @@ HBS is a block container over Mango's filesystem (`Path` + `File`). Large files 
 ./build/amber ~/data/photos.hbs
 ```
 
-Drop a folder or files onto the window to compress. Choose an intent (balanced, fast extract, small archive, store only), then method and level. During compression the window shows worker activity, block progress, small-file fusion fill, live ratio, speed, ETA, and statistics.
+Drop a folder or files onto the window. Select the output format at the top
+of the compression screen, then choose a preset or adjust the codec settings.
+The green indicator marks the active format. Every new job starts with HBS.
+
+| Format | Methods | Layout |
+| --- | --- | --- |
+| HBS | Mango codec palette | Parallel blocks and small-file fusion |
+| ZIP | Deflate, zlib, Store | Independent files, ZIP64 when required |
+| 7z | LZMA, LZMA2, Deflate, BZip2, Zstandard, Copy | Non-solid, one stream per nonempty file |
+
+ZIP offers two encoders for standard Deflate (method 8). Choosing zlib keeps
+the same ZIP compatibility. For 7z, Zstandard requires a reader supporting the
+7-Zip Zstd extension. Choose LZMA or LZMA2 for wider compatibility. Amber lists
+only encoders available in the installed Mango build.
+
+ZIP and 7z compress independent files in parallel. Amber uses Mango's whole-file
+codecs, so individual files over 1 GiB stream directly to storage without
+compression. The limit applies even when raw fallback is disabled. LZMA and LZMA2
+use levels 0–10. Level 6 uses a 4 MiB dictionary. Each step doubles the
+dictionary up to 64 MiB, capped by the file size. Both writers preserve empty folders and file
+modification times. They do not write encryption or platform permissions.
+The throughput display and progress bar remain active during file compression.
 
 **Store incompressible raw** skips recompression for known formats. **Raw above**
 sets the largest encoded size worth keeping as a percentage of the original.
 Balanced and Fast extract use 95%, Small archive uses 98%. Unchecking the box
-tries compression even for known formats. Failed or expanding blocks still
+tries compression even for known formats. In HBS, failed or expanding blocks still
 fall back to raw storage, and files over 2 GiB always stay raw.
 
 For split files Amber tries to keep the whole file directly mappable when
@@ -55,7 +76,43 @@ use file-level progress.
 
 Formats stored without recompression live in `source/engine/formats.hpp`.
 
-The archive reader and writer are a part of Mango (`mango/filesystem/hbs.hpp`), shared with `mango-compress` and `mango-decompress`. `source/engine/compress.cpp` and `extract.cpp` forward their progress to the UI.
+The HBS archive reader and writer are a part of Mango (`mango/filesystem/hbs.hpp`), shared with `mango-compress` and `mango-decompress`. `source/engine/compress.cpp` and `extract.cpp` forward their progress to the UI.
+
+Amber owns the ZIP and 7z container writers in `source/engine/zip.cpp` and
+`source/engine/seven.cpp`. Mango supplies the codecs and archive readers.
+Run `ninja check-archives` in the build directory for round-trip tests.
+
+## Continuous archive testing
+
+The default build creates `tester` beside `amber`. Both link the same archive engine.
+Run these commands from the build directory.
+
+```sh
+./tester
+./tester --count 40
+./tester --seed 42 --case 12 --count 1
+./tester /path/to/unchanging/folder
+```
+
+With no arguments, the tester cycles through the installed codecs for HBS,
+ZIP and 7z until Ctrl+C or the first failure. Each sweep changes levels and
+raw fallback settings. Generated inputs include random and repeating data,
+empty files and folders, Unicode names and sizes near HBS block boundaries.
+A supplied folder is read only. Keep it unchanged and outside the test
+workspace. Links and special files are rejected. Allow temporary disk space
+for the archive and extracted copy.
+
+Each case checks write readback, HBS fast verification where applicable,
+full verification, verified extraction and an independent comparison of
+directory names, file names, sizes and every byte. The terminal progress
+bar becomes one result line with compression throughput. Redirected output
+contains completed lines without progress updates.
+
+Successful cases and Ctrl+C clean up their own temporary directories. The
+first failure exits with status 1 and prints the workspace path, diagnosis
+and replay command. Keep `failure.txt` and the remaining files in that
+directory for investigation. Replay with the same build and codec set.
+Failure reports can contain local paths and filenames.
 
 ## Sound
 

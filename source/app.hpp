@@ -70,6 +70,7 @@ namespace amber
         void requestRedraw();
         void openPaths(const std::vector<std::string>& paths);
         void openArchive(const std::string& path);
+        void selectFormat(OutputFormat format);
         void beginCompress();
         void beginExtract();
         void beginVerify(bool fast = false);
@@ -128,8 +129,9 @@ namespace amber
         std::string m_status;
         InputScan m_scan;
         CompressOptions m_options = applyIntent(Intent::Balanced, {});
+        iris::Rect m_format_btns[3] {};
+        CompressOptions m_savedOptions[3];
         std::vector<std::string> m_methods;
-        int m_method_index = 0;
 
         ArchiveInfo m_archive;
         std::vector<uint8_t> m_map_cells;

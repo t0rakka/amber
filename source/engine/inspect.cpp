@@ -252,6 +252,8 @@ namespace amber
             if (auto i = results.find(entry.name); i != results.end())
             {
                 const auto& result = *i->second;
+                if (result.checked && !report.fast)
+                    entry.checksum = result.expected;
                 entry.actual_checksum = result.actual;
                 entry.verify = !result.checked ? VerifyMark::Skip : result.ok ? VerifyMark::Pass : VerifyMark::Fail;
             }
