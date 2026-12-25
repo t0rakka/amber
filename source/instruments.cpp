@@ -16,11 +16,11 @@ namespace amber
         {
             return ms ? double(bytes) * 1000 / (1048576.0 * ms) : 0;
         }
+    }
 
-        std::string speedText(double speed)
-        {
-            return fmt::format("{:.1f} MiB/s", speed);
-        }
+    std::string App::speedText(double speed)
+    {
+        return speed >= 8192 ? fmt::format("{:.1f} GiB/s", speed / 1024) : fmt::format("{:.1f} MiB/s", speed);
     }
 
     void App::updateInstruments()
@@ -136,13 +136,15 @@ namespace amber
         const int x = int(d.x), y = int(d.y);
         const auto& c = ui.colors;
         const float radius = d.radius;
+        const bool gib = m_meter.range >= 8192;
+        const double unit = gib ? 1024.0 : 1.0;
         const int points = std::clamp(int(38 * radius / ui.px(200)), 16, 54);
         const bool compact = radius < ui.px(150);
         for (int i = 0; i <= 10; i += compact ? 2 : 1)
         {
             const double a = (i - 5) * 0.471238898;
             ui.label(x + int(std::sin(a)*radius*.695), y - int(std::cos(a)*radius*.695),
-                fmt::format("{:.0f}", m_meter.range * i / 10), c.white, compact ? 9 : 12, true);
+                fmt::format("{:.0f}", m_meter.range * i / (10 * unit)), c.white, compact ? 9 : 12, true);
         }
         if (m_screen == Screen::Working && m_job_kind == JobKind::Compress &&
             (m_result.phase == Phase::Scanning || m_result.phase == Phase::Planning))
@@ -153,8 +155,8 @@ namespace amber
                      theme::cyan, compact ? 9 : 12, true);
             return;
         }
-        ui.label(x, y + int(.274f*radius), fmt::format("{:.0f}", m_meter.needle), c.white, points, true);
-        ui.label(x, y + int(.449f*radius), "MiB/s", c.yellow, compact ? 10 : 14, true);
+        ui.label(x, y + int(.274f*radius), gib ? fmt::format("{:.1f}", m_meter.needle / unit) : fmt::format("{:.0f}", m_meter.needle), c.white, points, true);
+        ui.label(x, y + int(.449f*radius), gib ? "GiB/s" : "MiB/s", c.yellow, compact ? 10 : 14, true);
         ui.label(x, y + int(.71f*radius), m_screen == Screen::Report ? "AVERAGE" : "LIVE", theme::cyan, compact ? 9 : 12, true);
     }
 
@@ -167,7 +169,10 @@ namespace amber
         const bool readback = snap.phase == Phase::Verifying && snap.readback_started;
         const bool compress = m_job_kind == JobKind::Compress && !readback;
         const bool cancelling = m_job.progress().cancelled();
-        drawHeader(ui, width, compress ? "COMPRESS" : (readback || m_job_kind == JobKind::Verify) ? "VERIFY" : "EXTRACT", snap.archive);
+        const char* title = compress ? "COMPRESS" : readback ? "READBACK" :
+                            m_job_kind != JobKind::Verify ? "EXTRACT" :
+                            m_fast_verify ? "FAST VERIFY" : m_archive.can_fast_verify ? "FULL VERIFY" : "VERIFY";
+        drawHeader(ui, width, title, snap.archive);
         drawDial(ui);
 
         if (d.radius > 0)

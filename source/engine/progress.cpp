@@ -369,7 +369,16 @@ namespace amber
     {
         // Called by the job thread after the reader has joined its workers.
         const auto& report = m_state.verify;
-        if (report.errors)
+        if (report.fast)
+        {
+            if (report.errors)
+                finish(Phase::Failed, fmt::format("Damaged blocks: {}    Files at risk: {}", report.errors, report.affected));
+            else if (!report.payload_match)
+                finish(Phase::Failed, "Payload CRC32C mismatch outside the stored blocks.");
+            else
+                finish(Phase::Done, "Stored bytes verified");
+        }
+        else if (report.errors)
             finish(Phase::Failed, fmt::format("{} checksum errors", report.errors));
         else if (extract)
             finish(Phase::Done, "Extracted to " + destination);

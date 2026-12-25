@@ -15,5 +15,5 @@ namespace amber
                         bool verify,
                         Progress& progress);
 
-    void verifyArchive(const std::string& archive, Progress& progress);
+    void verifyArchive(const std::string& archive, Progress& progress, bool fast = false);
 }

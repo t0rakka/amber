@@ -178,6 +178,7 @@ namespace amber
         if (info.hbs)
         {
             hbs::Archive archive = hbs::readArchive(file, callback);
+            info.can_fast_verify = archive.supportsStoredVerification();
             info.blocks = archive.blocks.size();
             info.index_bytes = archive.index_bytes;
             info.blocks_info = std::move(archive.blocks);

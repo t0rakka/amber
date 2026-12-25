@@ -34,7 +34,14 @@ Amber writes HBS 1.1 and reads 1.0 and 1.1. Version 1.1 protects the index,
 stored blocks and complete payload with CRC32C. Older tools reject 1.1 archives.
 Rebuild Amber against the updated Mango headers and library together.
 
-Drop an `.hbs`, `.zip`, `.7z`, `.rar`, `.iso`, or other Mango container to enter decompress mode. HBS uses the fast block decoder. Other containers extract per file through the container index. **Verify archive** checks available checksums. Files without a usable checksum are reported as skipped.
+Drop an `.hbs`, `.zip`, `.7z`, `.rar`, `.iso`, or other Mango container to enter decompress mode. HBS uses the fast block decoder. Other containers extract per file through the container index.
+
+HBS 1.1 offers two verification modes.
+
+- **Fast verify** checks the index, stored blocks and complete payload with CRC32C. Throughput counts archive bytes. No file contents are decoded. Damaged blocks appear in red on the block map. Every file that references a damaged block is marked **AT RISK**, including files sharing a block.
+- **Full verify** also decodes the files and checks their available checksums. Throughput counts reconstructed bytes. Use this mode to test the decoder and file contents.
+
+HBS 1.0 and other containers retain **Verify archive**. Files without a usable checksum are reported as skipped.
 
 Compression, extraction and verification leave a report on screen. Press Enter or Esc to dismiss it. After extraction or verification this returns to the archive contents, where individual results are shown. Existing output names are preserved by choosing a numbered archive or extraction folder.
 

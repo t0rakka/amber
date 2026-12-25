@@ -88,16 +88,16 @@ namespace amber
         });
     }
 
-    void Job::startVerify(std::string archive)
+    void Job::startVerify(std::string archive, bool fast)
     {
         join();
         m_progress.reset();
         m_running.store(true, std::memory_order_relaxed);
-        m_thread = std::thread([this, archive = std::move(archive)] ()
+        m_thread = std::thread([this, archive = std::move(archive), fast] ()
         {
             try
             {
-                verifyArchive(archive, m_progress);
+                verifyArchive(archive, m_progress, fast);
             }
             catch (mango::Exception& e)
             {

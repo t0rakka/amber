@@ -157,6 +157,7 @@ namespace amber
 
         m_result = {};
         m_archive = {};
+        m_map_cells.clear();
         m_status.clear();
         m_list_bar = {};
         // A running job already returned above. Extra drop entries that are
@@ -334,11 +335,14 @@ namespace amber
         requestRedraw();
     }
 
-    void App::beginVerify()
+    void App::beginVerify(bool fast)
     {
         if (m_archive.path.empty())
             return;
-        m_job.startVerify(m_archive.path);
+        if (fast && !m_archive.can_fast_verify)
+            return;
+        m_fast_verify = fast;
+        m_job.startVerify(m_archive.path, fast);
         m_job_kind = JobKind::Verify;
         m_mode = Mode::Decompress;
         m_result = {};
@@ -358,6 +362,7 @@ namespace amber
         if (m_job_kind != JobKind::Compress)
         {
             applyVerifyReport(m_archive, m_result.verify);
+            m_map_cells.clear();
             m_result.verify.files = std::vector<VerifyFileResult>();
         }
         m_meter.finishedAt = mango::Time::ms();
@@ -536,6 +541,11 @@ namespace amber
                 if (m_extract_btn.contains(x, y))
                 {
                     beginExtract();
+                    return;
+                }
+                if (m_archive.can_fast_verify && m_fast_btn.contains(x, y))
+                {
+                    beginVerify(true);
                     return;
                 }
                 if (m_verify_btn.contains(x, y))
@@ -895,14 +905,17 @@ namespace amber
         const bool compress = m_job_kind == JobKind::Compress;
         const bool extract = m_job_kind == JobKind::Extract;
         const bool success = r.phase == Phase::Done;
-        const char* action = compress ? "Compression" : extract ? "Extraction" : "Verification";
+        const bool fast = m_job_kind == JobKind::Verify && m_fast_verify;
+        const char* action = compress ? "Compression" : extract ? "Extraction" :
+                             fast ? "Fast verification" : m_archive.can_fast_verify ? "Full verification" : "Verification";
+        const bool unavailable = !compress && !extract && !fast && !r.verify.checked;
         const char* outcome = !success ? (r.phase == Phase::Cancelled ? "cancelled" : "failed") :
-            !compress && !extract && !r.verify.checked ? "unavailable" : "complete";
+            unavailable ? "unavailable" : "complete";
         drawHeader(ui, width, "REPORT", r.archive);
         drawDial(ui);
         const int left = m_instruments.radius > 0 ? int(width * .48f) : px(20);
         const int w = width - left - px(20);
-        const auto accent = !success || (!compress && !extract && !r.verify.checked) ? c.yellow : c.mint;
+        const auto accent = !success || unavailable ? c.yellow : c.mint;
         const int top = std::max(px(58), (height - px(416))/2);
         ui.caption({left, top, w, px(36)}, fmt::format("{} {}", action, outcome), accent, 23);
         int y = top + px(46);
@@ -938,7 +951,7 @@ namespace amber
                 y += h;
             }
         }
-        else if (!success || (!compress && !extract && !r.verify.checked))
+        else if (!success || unavailable)
             row("Status", r.message);
         if (success && r.readback_started)
             row("Readback", fmt::format("CRC32C passed    {}    {}", formatBytes(r.readback_done), formatDuration(r.readback_ms)));
@@ -946,13 +959,21 @@ namespace amber
             row("Accepted", fmt::format("{} source changes", r.accepted_changes));
         if (extract || compress)
             row("Destination", m_output);
-        if (r.verify.ran)
+        if (r.verify.fast)
+        {
+            row("Index CRC32C", "Passed");
+            row("Payload CRC32C", r.verify.payload_match ? "Passed" : "Failed");
+            row("Block CRC32C", fmt::format("{} passed    {} failed", r.verify.checked - r.verify.errors, r.verify.errors));
+            row("File contents", "Use Full verify to check decoded files");
+        }
+        else if (r.verify.ran)
             row("Checksums", fmt::format("{} passed    {} failed    {} skipped",
                 r.verify.checked - r.verify.errors, r.verify.errors, r.verify.skipped));
-        row("Contents", fmt::format("{} files    {} folders    {}", r.files, r.folders, formatBytes(r.bytes_in)));
+        if (!fast)
+            row("Contents", fmt::format("{} files    {} folders    {}", r.files, r.folders, formatBytes(r.bytes_in)));
         row("Processed", formatBytes(r.bytes_done));
         row("Elapsed", formatDuration(r.elapsed_ms));
-        row("Average", r.elapsed_ms ? fmt::format("{:.1f} MiB/s", r.bytes_done * 1000.0 / (1048576 * double(r.elapsed_ms))) : "—");
+        row("Average", r.elapsed_ms ? speedText(r.bytes_done * 1000.0 / (1048576 * double(r.elapsed_ms))) : "—");
         if (compress)
         {
             if (success)
@@ -965,8 +986,8 @@ namespace amber
             row("Timing", fmt::format("Scan  {}    Write  {}", formatDuration(r.scan_ms), formatDuration(r.compress_ms)));
         }
         if (m_meter.peak > 0)
-            row("Peak", fmt::format("{:.1f} MiB/s",m_meter.peak));
-        if (r.blocks_total)
+            row("Peak", speedText(m_meter.peak));
+        if (r.blocks_total && !fast)
             row("Blocks", fmt::format("{} / {}", r.blocks_done, r.blocks_total));
         m_close_btn = {width - px(170), height - px(48), px(150), px(32)};
         theme::button(ui, m_close_btn, compress ? "Done" : "Back to archive", true, true, 13);
@@ -983,22 +1004,6 @@ namespace amber
         ui.label(px(38), px(24), "AMBER", c.yellow, 16);
         ui.label(px(116), px(24), mode, theme::cyan, 12);
         ui.caption({ px(228), px(12), width - px(460), px(24) }, detail, c.muted, 12);
-    }
-
-    iris::Color App::archiveBlockColor(const iris::Palette& colors, const mango::filesystem::hbs::Block& block) const
-    {
-        if (block.uncompressed == 0 && block.compressed == 0)
-            return colors.lavender;
-        if (block.method == Compressor::NONE)
-            return colors.quiet;
-        if (!block.uncompressed)
-            return colors.idle;
-        const float ratio = float(block.compressed) / float(block.uncompressed);
-        if (ratio < 0.5f)
-            return colors.mint;
-        if (ratio < 0.9f)
-            return colors.yellow;
-        return theme::amber_fill;
     }
 
     void App::drawDecompress(iris::Widgets& ui, int width, int height)
@@ -1042,9 +1047,12 @@ namespace amber
         if (verification.ran)
         {
             Rect banner { px(16), y, width - px(32), px(32) };
-            const bool checked = verification.checked != 0;
+            const bool checked = verification.fast || verification.checked != 0;
             ui.canvas.draw(banner, !checked ? c.idle : verification.passed ? c.mint : fail);
             ui.caption({px(28), y, width - px(56), px(32)},
+                verification.fast ? (verification.passed ?
+                    fmt::format("Fast verify    {} blocks passed    /    Stored bytes intact", verification.checked) :
+                    fmt::format("Fast verify failed    {} damaged blocks    {} files at risk", verification.errors, verification.affected)) :
                 fmt::format("Checksums    {} passed    {} failed    {} skipped",
                     verification.checked - verification.errors, verification.errors, verification.skipped),
                 checked ? c.ink : c.white, 13);
@@ -1064,20 +1072,43 @@ namespace amber
             ui.canvas.draw(map, c.panel);
             const int count = int(m_archive.blocks_info.size());
             const int cells = std::max(1, std::min(count, map.w));
-            const int cw = std::max(1, map.w / cells);
-            for (int cell = 0; cell < cells; ++cell)
+            enum : uint8_t { Empty, Stored, Idle, Small, Medium, Large, Damaged };
+            const iris::Color palette[] = { c.lavender, c.quiet, c.idle, c.mint, c.yellow, theme::amber_fill, fail };
+            if (m_map_cells.size() != size_t(cells))
             {
-                const int begin = cell * count / cells;
-                const int end = std::max(begin + 1, (cell + 1) * count / cells);
-                iris::Color color = archiveBlockColor(c, m_archive.blocks_info[size_t(begin)]);
-                for (int i = begin; i < end && i < count; ++i)
+                m_map_cells.resize(cells);
+                const auto& bad = verification.damaged_blocks;
+                for (int cell = 0; cell < cells; ++cell)
                 {
-                    const auto& block = m_archive.blocks_info[size_t(i)];
-                    if (block.uncompressed && block.compressed * 2 > block.uncompressed)
-                        color = archiveBlockColor(c, block);
+                    const size_t begin = size_t(int64_t(cell) * count / cells);
+                    const size_t end = size_t(int64_t(cell + 1) * count / cells);
+                    const auto hit = std::lower_bound(bad.begin(), bad.end(), begin);
+                    if (hit != bad.end() && *hit < end)
+                    {
+                        m_map_cells[cell] = Damaged;
+                        continue;
+                    }
+                    const auto* block = &m_archive.blocks_info[begin];
+                    for (size_t i = begin + 1; i < end; ++i)
+                    {
+                        const auto& candidate = m_archive.blocks_info[i];
+                        if (candidate.uncompressed && candidate.compressed > candidate.uncompressed / 2)
+                            block = &candidate;
+                    }
+                    if (!block->uncompressed && !block->compressed)
+                        m_map_cells[cell] = Empty;
+                    else if (block->method == Compressor::NONE)
+                        m_map_cells[cell] = Stored;
+                    else if (!block->uncompressed)
+                        m_map_cells[cell] = Idle;
+                    else
+                    {
+                        const float ratio = float(block->compressed) / float(block->uncompressed);
+                        m_map_cells[cell] = ratio < .5f ? Small : ratio < .9f ? Medium : Large;
+                    }
                 }
-                ui.canvas.draw({ map.x + cell * cw, map.y + 2, std::max(1, cw - 1), map.h - 4 }, color);
             }
+            ui.canvas.strip({map.x, map.y + 2, map.w, map.h - 4}, m_map_cells, palette, 1);
             y += px(50);
         }
 
@@ -1149,7 +1180,7 @@ namespace amber
                     ui.label(row.x + row.w - px(52), row.y + row.h / 2, "PASS", c.mint, 11, true);
                 else if (entry.verify == VerifyMark::Fail)
                     ui.label(row.x + row.w - px(52), row.y + row.h / 2,
-                        fmt::format("FAIL {:08x}", entry.actual_checksum), fail, 11, true);
+                        verification.fast ? "AT RISK" : fmt::format("FAIL {:08x}", entry.actual_checksum), fail, 11, true);
                 else
                     ui.label(row.x + row.w - px(52), row.y + row.h / 2,
                         entry.checksum ? fmt::format("{:08x}", entry.checksum) : "—", c.quiet, 11, true);
@@ -1162,13 +1193,27 @@ namespace amber
         else
             m_list_bar = {};
 
-        m_extract_btn = { px(20), height - px(48), px(140), px(32) };
-        m_verify_btn = { px(170), height - px(48), px(150), px(32) };
-        m_close_btn = { px(330), height - px(48), px(100), px(32) };
-        if (width > px(550))
-            ui.caption({px(448), height - px(48), width - px(464), px(32)}, "To  " + m_output, c.muted, 12);
+        const bool fast = m_archive.can_fast_verify;
+        const int stride = std::min(px(138), (width - px(40)) / (fast ? 4 : 3));
+        auto action = [&](int slot) { return Rect { px(20) + slot*stride, height - px(48), stride-px(8), px(32) }; };
+        m_extract_btn = action(0);
+        m_fast_btn = fast ? action(1) : Rect {};
+        m_verify_btn = action(fast ? 2 : 1);
+        m_close_btn = action(fast ? 3 : 2);
+        const int detail = m_close_btn.x + m_close_btn.w + px(12);
+        if (width > detail + px(90))
+        {
+            std::string hint = "To  " + m_output;
+            if (fast && ui.hot(m_fast_btn))
+                hint = "Check stored bytes without decoding files";
+            else if (fast && ui.hot(m_verify_btn))
+                hint = "Decode and check file contents";
+            ui.caption({detail, height - px(48), width - detail - px(16), px(32)}, hint, c.muted, 12);
+        }
         theme::button(ui, m_extract_btn, "Decompress", true, true, 13);
-        theme::button(ui, m_verify_btn, "Verify archive", false, true, 13);
+        if (fast)
+            theme::button(ui, m_fast_btn, "Fast verify", false, true, 13);
+        theme::button(ui, m_verify_btn, fast ? "Full verify" : "Verify archive", false, true, 13);
         theme::button(ui, m_close_btn, "Close", false, true, 13);
     }
 

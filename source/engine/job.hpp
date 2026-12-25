@@ -27,7 +27,7 @@ namespace amber
 
         void startCompress(std::vector<std::string> inputs, std::string archive, CompressOptions options);
         void startExtract(std::string archive, std::string destination, bool verify);
-        void startVerify(std::string archive);
+        void startVerify(std::string archive, bool fast = false);
         void cancel();
         bool running() const;
         ProgressSnapshot snapshot() const;

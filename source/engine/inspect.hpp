@@ -73,6 +73,7 @@ namespace amber
         std::vector<mango::filesystem::hbs::Block> blocks_info;
         std::vector<mango::filesystem::hbs::File> files_info;
         bool hbs = false;
+        bool can_fast_verify = false;
     };
 
     struct VerifyFileResult
@@ -88,6 +89,10 @@ namespace amber
     struct VerifyReport
     {
         bool ran = false;
+        bool fast = false;
+        bool payload_match = false;
+        size_t affected = 0;
+        std::vector<size_t> damaged_blocks;
         bool passed = false;
         mango::u32 errors = 0;
         mango::u32 checked = 0;

@@ -72,9 +72,10 @@ namespace amber
         void openArchive(const std::string& path);
         void beginCompress();
         void beginExtract();
-        void beginVerify();
+        void beginVerify(bool fast = false);
         void settleJob();
         void dismissReport();
+        static std::string speedText(double speed);
         void updateInstruments();
         void updateSound();
         void drawSound(iris::Widgets& ui, int width);
@@ -94,7 +95,7 @@ namespace amber
         void drawHeader(iris::Widgets& ui, int width, const char* mode, const std::string& detail);
         void drawBar(iris::Widgets& ui, iris::Rect r, float fraction, iris::Color fill);
         iris::Color blockColor(const iris::Palette& colors, BlockState state) const;
-        iris::Color archiveBlockColor(const iris::Palette& colors, const mango::filesystem::hbs::Block& block) const;
+
 
         Window& m_window;
         Renderer& m_renderer;
@@ -131,6 +132,7 @@ namespace amber
         int m_method_index = 0;
 
         ArchiveInfo m_archive;
+        std::vector<uint8_t> m_map_cells;
         ProgressSnapshot m_result;
         struct Meter
         {
@@ -162,6 +164,8 @@ namespace amber
         iris::Rect m_cancel_btn {};
         iris::Rect m_extract_btn {};
         iris::Rect m_verify_btn {};
+        iris::Rect m_fast_btn {};
+        bool m_fast_verify = false;
         iris::Rect m_close_btn {};
         iris::Rect m_level_minus {};
         iris::Rect m_level_plus {};

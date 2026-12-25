@@ -118,7 +118,7 @@ namespace amber
             const std::string& destination,
             bool extract,
             bool check_checksums,
-            Progress& progress)
+            Progress& progress, bool fast = false)
         {
             const hbs::Archive archive = hbs::readArchive(memory);
 
@@ -145,12 +145,36 @@ namespace amber
                 folders += file.segments.empty();
             }
 
-            progress.setScan(archive.files.size() - folders, folders, bytes, 0);
+            progress.setScan(archive.files.size() - folders, folders, fast ? memory.size : bytes, 0);
             progress.beginWorkers(std::max(1, ThreadPool::getInstance().size()));
             progress.setPhase(extract ? Phase::Extracting : Phase::Verifying,
-                extract ? "Extracting blocks" : "Verifying blocks");
+                extract ? "Extracting blocks" : fast ? "Checking stored bytes" : "Verifying file contents");
 
             ProgressObserver observer(archive, progress);
+            if (fast)
+            {
+                auto stored = hbs::verifyStoredArchive(archive, &observer);
+                VerifyReport report;
+                report.ran = true;
+                report.fast = true;
+                report.passed = stored.passed();
+                report.payload_match = stored.payload_match;
+                report.checked = u32(archive.blocks.size());
+                report.errors = u32(stored.damaged_blocks.size());
+                report.damaged_blocks = std::move(stored.damaged_blocks);
+                report.affected = stored.affected_files.size();
+                // A shared block can implicate several files. No file CRC was computed.
+                for (size_t i : stored.affected_files)
+                {
+                    VerifyFileResult entry;
+                    entry.name = archive.files[i].filename;
+                    entry.checked = true;
+                    entry.ok = false;
+                    report.files.push_back(std::move(entry));
+                }
+                progress.setVerifyReport(std::move(report));
+                return;
+            }
             hbs::ReadResult result;
 
             if (extract)
@@ -316,16 +340,18 @@ namespace amber
         progress.finishRead(true, dest);
     }
 
-    void verifyArchive(const std::string& archive, Progress& progress)
+    void verifyArchive(const std::string& archive, Progress& progress, bool fast)
     {
         progress.setArchive(archive);
         if (isHbsPath(archive))
         {
             File archive_file(archive);
-            processArchive(archive_file, {}, false, true, progress);
+            processArchive(archive_file, {}, false, true, progress, fast);
         }
         else
         {
+            if (fast)
+                MANGO_EXCEPTION("Fast verification requires an HBS 1.1 archive.");
             processGeneric(stripContainerSlash(archive), {}, false, true, progress);
         }
         progress.finishRead(false, {});
