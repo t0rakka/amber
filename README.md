@@ -27,9 +27,38 @@ the same ZIP compatibility. For 7z, Zstandard requires a reader supporting the
 7-Zip Zstd extension. Choose LZMA or LZMA2 for wider compatibility. Amber lists
 only encoders available in the installed Mango build.
 
+### Native levels and presets
+
+Amber reads the inclusive range and suggested levels from Mango's
+`Compressor::levels()`. Selecting a codec loads its balanced level. The
+range appears under the presets. Fixed codecs have disabled level buttons.
+
+| Preset | HBS | ZIP | 7z |
+| --- | --- | --- | --- |
+| Fast | Zstd 1 | Deflate 1 | Deflate 1 |
+| Balanced | Zstd 2 | Deflate 6 | LZMA 5 |
+| Maximum | LZMA2 9 | Deflate 12 | LZMA2 9 |
+| Fast extract | LZ4 1 | Deflate 3 | Deflate 3 |
+| Store | none | Store | Copy |
+
+Zstd uses native levels 1–22. Choose 0 to store raw files. Old Amber Zstd
+level 2 corresponds to native 4. To reproduce the old Zstd setting, double
+the old level, with a minimum of 1. Deflate accepts 0–12 and zlib 0–9 in
+the standard build. Both use stored DEFLATE blocks at 0. LZ4 uses 1 for
+fast encoding and 2–12 for HC. bzip2 uses 1–9, PPMd8 uses orders 2–16,
+and none, LZAV and LZFSE have a single setting. Run `mango-compress --help`
+for the installed ranges. Rebuild Amber with matching Mango headers and libraries.
+
+HBS compresses once per block. Store bypasses compression trials and
+keeps large raw files contiguous. Workers read and checksum smaller raw
+blocks in parallel. Large raw files stream in bounded chunks.
+
 ZIP and 7z use one archive writer. Workers encode independent files into
 private buffers and report consumed bytes, even while the writer is busy.
 The throughput display counts all processed input, including raw copies.
+Streaming encoders deliver spans of up to 128 KiB and can report input
+progress before producing output. The libdeflate encoder works on a whole
+member. Choose zlib in ZIP for incremental progress within a large file.
 Only the writer appends data and updates the archive CRC. It can therefore
 rewind a speculative 7z stream and replace it with raw bytes. ZIP needs
 final sizes for its local headers and buffers compressed members.
@@ -56,14 +85,15 @@ OS buffering. Enable verification for a complete readback before publication.
 
 Amber still loads each compression input into memory. Files over 1 GiB stream
 directly to storage without compression. The limit applies even when raw fallback is disabled. LZMA and LZMA2
-use levels 0–10. Level 6 uses a 4 MiB dictionary. Each step doubles the
-dictionary up to 64 MiB, capped by the file size. Both writers preserve empty folders and file
+use SDK levels 0–9. Levels 0–4 use fast parsing, 5 is balanced with a
+32 MiB dictionary, and higher levels use up to 64 MiB. Mango reduces the
+dictionary for smaller inputs. Both writers preserve empty folders and file
 modification times. They do not write encryption or platform permissions.
 The throughput display and progress bar remain active during file compression.
 
 **Store incompressible raw** skips recompression for known formats. **Raw above**
 sets the largest encoded size worth keeping as a percentage of the original.
-Balanced and Fast extract use 95%, Small archive uses 98%. Unchecking the box
+Fast, Balanced and Fast extract use 95%. Maximum uses 98%. Unchecking the box
 tries compression even for known formats. In HBS, failed or expanding blocks still
 fall back to raw storage, and files over 2 GiB always stay raw.
 
@@ -72,7 +102,7 @@ lower, Amber also stores Git object packs directly. For other files of at
 least 128 KiB it uses Zstandard, when available, to sample the beginning,
 middle and end. If all samples save less than about 0.5%, Amber can store
 the file directly. This can miss compressible regions between samples.
-Choose Small archive or disable raw storage to skip this shortcut.
+Choose Maximum or disable raw storage to skip this shortcut.
 
 For split files Amber tries to keep the whole file directly mappable when
 the combined savings fall short. Pending compressed data is limited to 64 MiB
@@ -89,6 +119,12 @@ stored blocks and complete payload with CRC32C. Older tools reject 1.1 archives.
 Rebuild Amber against the updated Mango headers and library together.
 
 Drop an `.hbs`, `.zip`, `.7z`, `.rar`, `.iso`, or other Mango container to enter decompress mode. HBS uses the fast block decoder. Other containers extract per file through the container index.
+
+The verification list shows packed size as a percentage of original size
+after each file size. Lower percentages mean smaller payloads. Stored files
+show 100%. HBS split files include all segments. A tilde marks the shared
+block ratio for a fused file. Empty files and entries without an individual
+packed size, including solid 7z streams, show a dash.
 
 HBS 1.1 offers two verification modes.
 

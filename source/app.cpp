@@ -496,7 +496,7 @@ namespace amber
                             m_options = applyIntent(Intent::Balanced, m_options);
                             m_options.method = method;
                         }
-                        m_options.level = std::clamp(m_options.level, m_options.minLevel(), m_options.maxLevel());
+                        m_options.level = m_options.levels().balanced;
                         requestRedraw();
                         return;
                     }
@@ -513,7 +513,7 @@ namespace amber
                     requestRedraw();
                     return;
                 }
-                if (m_options.store_threshold && m_store_toggle.contains(x, y))
+                if (!m_options.storesOnly() && m_store_toggle.contains(x, y))
                 {
                     m_options.keep_raw = !m_options.keep_raw;
                     requestRedraw();
@@ -531,7 +531,7 @@ namespace amber
                     requestRedraw();
                     return;
                 }
-                if (m_options.keep_raw && m_options.store_threshold &&
+                if (m_options.keep_raw && !m_options.storesOnly() &&
                     (m_threshold_minus.contains(x, y) || m_threshold_plus.contains(x, y)))
                 {
                     const int delta = m_threshold_plus.contains(x, y) ? 1 : -1;
@@ -870,16 +870,16 @@ namespace amber
         const auto preset = applyIntent(m_options.intent, m_options);
         const bool custom = preset.method != m_options.method || preset.level != m_options.level ||
                             preset.store_threshold != m_options.store_threshold || !m_options.keep_raw;
-        m_intent_btns.assign(4, {});
-        const char* intents[] = { "Balanced", "Fast extract", "Small archive", "Store only" };
-        const int intent_w = (width - px(48) - px(18)) / 4;
-        for (int i = 0; i < 4; ++i)
+        constexpr int count = int(Intent::StoreOnly) + 1;
+        m_intent_btns.assign(count, {});
+        const int intent_w = (width - px(48) - (count - 1) * px(6)) / count;
+        for (int i = 0; i < count; ++i)
         {
             m_intent_btns[size_t(i)] = { px(24) + i * (intent_w + px(6)), y, intent_w, px(32) };
             const auto candidate = applyIntent(Intent(i), m_options);
             bool available = std::find(m_methods.begin(), m_methods.end(), candidate.method) != m_methods.end();
-            const auto label = i == 1 && m_options.format != OutputFormat::Hbs ? "Fast encode" : intents[i];
-            theme::button(ui, m_intent_btns[size_t(i)], label, !custom && int(m_options.intent) == i, available, 12);
+            const auto label = intentName(Intent(i));
+            theme::button(ui, m_intent_btns[size_t(i)], label, !custom && int(m_options.intent) == i, available, intent_w < px(90) ? 10 : 12);
         }
         y += px(50);
         const char* hint = custom ? "Custom settings" : intentHint(m_options.intent);
@@ -887,7 +887,12 @@ namespace amber
             hint = m_options.method == "zlib" ? "zlib encoder   /   Standard ZIP Deflate" : "Compatible ZIP   /   Deflate or Store";
         if (m_options.format == OutputFormat::SevenZip)
             hint = m_options.method == "zstd" ? "Requires a 7z reader with Zstandard support" : "Non-solid 7z   /   One stream per file";
-        ui.label(px(24), y, hint, c.muted, 12);
+        const auto levels = m_options.levels();
+        if (m_options.storesOnly())
+            hint = "Store without compression";
+        const auto range = levels.minimum == levels.maximum ? fmt::format("Fixed level {}", levels.minimum) :
+            fmt::format("Levels {}–{}", levels.minimum, levels.maximum);
+        ui.caption({ px(24), y - px(10), width - px(48), px(20) }, fmt::format("{}    /    {}", range, hint), c.muted, 12);
         y += px(28);
 
         y += space;
@@ -908,11 +913,11 @@ namespace amber
         ui.label(px(24), y + px(12), "Level", c.muted, 12);
         m_level_minus = { px(80), y, px(32), px(28) };
         m_level_plus = { px(160), y, px(32), px(28) };
-        theme::button(ui, m_level_minus, "−", false, m_options.store_threshold && m_options.level > m_options.minLevel(), 14);
+        theme::button(ui, m_level_minus, "−", false, m_options.store_threshold && m_options.level > levels.minimum, 14);
         ui.label(px(128), y + px(14), fmt::format("{}", m_options.level), c.white, 14, true);
-        theme::button(ui, m_level_plus, "+", false, m_options.store_threshold && m_options.level < m_options.maxLevel(), 14);
+        theme::button(ui, m_level_plus, "+", false, m_options.store_threshold && m_options.level < levels.maximum, 14);
 
-        const bool codec = m_options.store_threshold != 0;
+        const bool codec = !m_options.storesOnly();
         const bool threshold = codec && m_options.keep_raw;
         ui.label(px(216), y + px(12), "Raw above", threshold ? c.muted : c.quiet, 12);
         m_threshold_minus = { px(294), y, px(32), px(28) };
@@ -1267,11 +1272,14 @@ namespace amber
             else if (entry.verify == VerifyMark::Fail)
                 name_color = fail;
 
-            ui.caption({ row.x, row.y, row.w - px(280), row.h }, entry.name, name_color, 12);
+            ui.caption({ row.x, row.y, row.w - px(340), row.h }, entry.name, name_color, 12);
             if (!entry.folder)
             {
-                ui.label(row.x + row.w - px(268), row.y + row.h / 2, formatBytes(entry.size), c.muted, 11);
-                const std::string storage = entry.segments > 1 ? "split" : (entry.stored ? "store" : methodLabel(entry.method));
+                ui.label(row.x + row.w - px(330), row.y + row.h / 2, formatBytes(entry.size), c.muted, 11);
+                const auto ratio = entry.packedPercent >= 0 ?
+                    fmt::format("{}{:.1f}%", entry.estimated ? "~" : "", entry.packedPercent) : "—";
+                ui.label(row.x + row.w - px(224), row.y + row.h / 2, ratio, c.muted, 11, true);
+                const std::string storage = entry.segments > 1 ? "split" : (entry.stored ? "store" : entry.method ? methodLabel(entry.method) : "—");
                 ui.label(row.x + row.w - px(176), row.y + row.h / 2, storage, c.muted, 11);
                 if (entry.verify == VerifyMark::Pass)
                     ui.label(row.x + row.w - px(52), row.y + row.h / 2, "PASS", c.mint, 11, true);

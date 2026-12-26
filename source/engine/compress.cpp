@@ -195,22 +195,24 @@ namespace amber
     {
         switch (intent)
         {
+            case Intent::Fast: return "Fast";
             case Intent::Balanced: return "Balanced";
+            case Intent::Maximum: return "Maximum";
             case Intent::FastDecompress: return "Fast extract";
-            case Intent::SmallArchive: return "Small archive";
-            case Intent::StoreOnly: return "Store only";
+            case Intent::StoreOnly: return "Store";
         }
-        return "Balanced";
+        return "Custom";
     }
 
     const char* intentHint(Intent intent)
     {
         switch (intent)
         {
-            case Intent::Balanced: return "zstd level 6, skip poorly compressible blocks";
-            case Intent::FastDecompress: return "lz4, cheap decode and mmap-friendly blocks";
-            case Intent::SmallArchive: return "lzma2 level 9, denser archive, slower extract";
-            case Intent::StoreOnly: return "no compression, container + checksums only";
+            case Intent::Fast: return "Favor compression speed";
+            case Intent::Balanced: return "Balance speed and archive size";
+            case Intent::Maximum: return "Favor smaller archives";
+            case Intent::FastDecompress: return "Favor fast extraction";
+            case Intent::StoreOnly: return "Copy files with checksums";
         }
         return "";
     }
@@ -219,35 +221,36 @@ namespace amber
     {
         options.intent = intent;
         options.keep_raw = true;
-        switch (intent)
+        options.store_threshold = intent == Intent::Maximum ? 98 : 95;
+        if (intent == Intent::StoreOnly)
         {
-            case Intent::Balanced:
-                options.method = "zstd";
-                options.level = 6;
-                options.store_threshold = 95;
-                break;
-            case Intent::FastDecompress:
-                options.method = "lz4";
-                options.level = 4;
-                options.store_threshold = 95;
-                break;
-            case Intent::SmallArchive:
-                options.method = "lzma2";
-                options.level = 9;
-                options.store_threshold = 98;
-                break;
-            case Intent::StoreOnly:
-                options.method = "none";
-                options.level = 0;
-                options.store_threshold = 0;
-                break;
+            options.method = "none";
+            options.store_threshold = 0;
         }
-        if (intent != Intent::StoreOnly && options.format != OutputFormat::Hbs)
+        else if (options.format == OutputFormat::Zip)
+            options.method = "deflate";
+        else if (intent == Intent::Maximum)
+            options.method = "lzma2";
+        else if (options.format == OutputFormat::SevenZip)
+            options.method = intent == Intent::Balanced ? "lzma" : "deflate";
+        else
+            options.method = intent == Intent::FastDecompress ? "lz4" : "zstd";
+
+        // Optional codecs may be absent. The UI disables those presets.
+        static const auto codecs = getCompressors();
+        for (const auto& codec : codecs)
         {
-            options.method = options.format == OutputFormat::Zip ? "deflate" :
-                intent == Intent::SmallArchive ? "lzma2" : "lzma";
-            if (intent == Intent::FastDecompress)
-                options.level = 2;
+            if (codec.name != options.method)
+                continue;
+            const auto levels = codec.levels();
+            switch (intent)
+            {
+                case Intent::Fast: options.level = levels.fast; break;
+                case Intent::FastDecompress: options.level = levels.fastDecode; break;
+                case Intent::Maximum: options.level = levels.maximum; break;
+                default: options.level = levels.balanced; break;
+            }
+            break;
         }
         return options;
     }
@@ -271,9 +274,16 @@ namespace amber
 
     void compressArchive(const std::vector<std::string>& inputs,
                          const std::string& archive,
-                         const CompressOptions& options,
+                         const CompressOptions& requested,
                          Progress& progress)
     {
+        auto options = requested;
+        options.level = options.levels().clamp(options.level);
+        if (options.storesOnly())
+        {
+            options.method = "none";
+            options.store_threshold = 0;
+        }
         progress.setArchive(archive);
         progress.setMethod(options.method, options.level);
 

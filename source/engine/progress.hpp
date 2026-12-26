@@ -95,7 +95,7 @@ namespace amber
         size_t accepted_changes = 0;
         std::string archive;
         std::string method;
-        int level = 6;
+        int level = 0;
 
         u64 files = 0;
         u64 folders = 0;

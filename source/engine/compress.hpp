@@ -6,6 +6,7 @@
 
 #include "progress.hpp"
 
+#include <mango/core/compress.hpp>
 #include <mango/filesystem/mapper.hpp>
 #include <string>
 #include <string_view>
@@ -15,9 +16,10 @@ namespace amber
 {
     enum class Intent
     {
+        Fast,
         Balanced,
+        Maximum,
         FastDecompress,
-        SmallArchive,
         StoreOnly,
     };
 
@@ -36,7 +38,7 @@ namespace amber
     {
         OutputFormat format = OutputFormat::Hbs;
         std::string method = "zstd";
-        int level = 6;
+        int level = 2;
         size_t store_threshold = 95;
         Intent intent = Intent::Balanced;
         bool verify_write = false;
@@ -48,15 +50,10 @@ namespace amber
             return format == OutputFormat::SevenZip && (method == "lzma" || method == "lzma2");
         }
 
-        int minLevel() const
-        {
-            return format != OutputFormat::Hbs && (method == "deflate" || method == "bzip2") ? 1 : 0;
-        }
-
-        int maxLevel() const
-        {
-            return format != OutputFormat::Hbs && (method == "zlib" || method == "bzip2") ? 9 : 10;
-        }
+        mango::CompressionLevels levels() const { return mango::getCompressor(method).levels(); }
+        int minLevel() const { return levels().minimum; }
+        int maxLevel() const { return levels().maximum; }
+        bool storesOnly() const { return method == "none" || (method == "zstd" && level == 0); }
     };
 
     struct InputScan

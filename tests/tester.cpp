@@ -379,8 +379,9 @@ int mangoMain(const mango::CommandLine& commands)
             const u64 pass = (id - 1) / cases.size();
             options.keep_raw = pass % 2 == 0;
             options.store_threshold = pass % 4 == 2 ? 98 : 95;
-            options.level = options.method == "none" ? 0 :
-                options.minLevel() + (pass + 6 - options.minLevel()) % (1 + options.maxLevel() - options.minLevel());
+            const auto levels = options.levels();
+            const int range = levels.maximum - levels.minimum + 1;
+            options.level = levels.minimum + int((pass + levels.balanced - levels.minimum) % range);
             Test test(config, id, options);
             try
             {

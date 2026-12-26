@@ -14,7 +14,7 @@ file(COPY "${AMBER_SOURCE}/data" DESTINATION "${work}"
     PATTERN ".DS_Store" EXCLUDE PATTERN "._*" EXCLUDE
     PATTERN "Thumbs.db" EXCLUDE PATTERN "desktop.ini" EXCLUDE)
 execute_process(
-    COMMAND "${MANGO_COMPRESS}" --method zstd --level 10 --store
+    COMMAND "${MANGO_COMPRESS}" --method zstd --level 20
             --output "${work}/amber.hbs" "${work}/data"
     COMMAND_ERROR_IS_FATAL ANY
 )

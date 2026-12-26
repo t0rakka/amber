@@ -23,6 +23,43 @@ static std::string read(const fs::path& path)
     return {std::istreambuf_iterator<char>(input), {}};
 }
 
+static void hbsRatios(const std::string& root)
+{
+    const auto dir = root + "ratios/";
+    fs::create_directory(dir);
+    std::ofstream(dir + "first.txt") << std::string(4096, 'a');
+    std::ofstream(dir + "second.txt") << std::string(8192, 'b');
+    std::ofstream(dir + "large.bin") << std::string(9 << 20, 'c');
+    const auto path = root + "ratios.hbs";
+    Progress progress;
+    progress.reset();
+    compressArchive({dir}, path, {}, progress);
+    const auto info = inspectArchive(path);
+    size_t shared = 0, split = 0;
+    for (const auto& entry : info.entries)
+    {
+        if (entry.folder)
+            continue;
+        require(entry.packedPercent > 0 && entry.packedPercent < 100, "Invalid HBS ratio");
+        if (entry.segments > 1)
+        {
+            require(!entry.estimated, "Split file should have an exact ratio");
+            ++split;
+        }
+        else if (entry.estimated)
+            ++shared;
+    }
+    require(split == 1 && shared == 2, "Incorrect split or shared ratios");
+
+    CompressOptions options;
+    options.level = 0;
+    progress.reset();
+    compressArchive({dir}, path, options, progress);
+    for (const auto& entry : inspectArchive(path).entries)
+        if (!entry.folder)
+            require(entry.stored && entry.packedPercent == 100 && !entry.estimated, "Zstd 0 must store");
+}
+
 static void roundTrip(OutputFormat format, const std::string& method, const std::string& root)
 {
     CompressOptions options;
@@ -38,7 +75,17 @@ static void roundTrip(OutputFormat format, const std::string& method, const std:
     require(result.phase == Phase::Done && result.readback_done == fs::file_size(path), "Write/readback failed");
     if (format == OutputFormat::Hbs)
         require(result.input_consumed == result.bytes_in, "Incorrect HBS meter total");
-    require(inspectArchive(path).files == 3, "Missing file");
+    const auto info = inspectArchive(path);
+    require(info.files == 3, "Missing file");
+    for (const auto& entry : info.entries)
+    {
+        if (!entry.folder && entry.size)
+        {
+            require(entry.packedPercent > 0, "Missing packed ratio");
+            if (entry.stored)
+                require(entry.packedPercent == 100, "Incorrect stored ratio");
+        }
+    }
     progress.reset();
     verifyArchive(path, progress);
     auto report = progress.takeResult().verify;
@@ -296,7 +343,20 @@ int mangoMain(const mango::CommandLine&)
         std::ofstream(root + "input/nested/message.txt") << "test payload" << std::string(200000, 'a');
         std::ofstream(root + "input/empty");
         std::ofstream(root + "input/image.png") << "stored";
+        for (auto format : {OutputFormat::Hbs, OutputFormat::Zip, OutputFormat::SevenZip})
+        {
+            CompressOptions options;
+            options.format = format;
+            for (auto intent : {Intent::Fast, Intent::Balanced, Intent::Maximum, Intent::FastDecompress, Intent::StoreOnly})
+            {
+                auto preset = applyIntent(intent, options);
+                require(supportsCodec(format, preset.method), "Invalid preset codec");
+                require(preset.level == preset.levels().clamp(preset.level), "Invalid preset level");
+            }
+        }
+        hbsRatios(root);
         roundTrip(OutputFormat::Hbs, "zstd", root);
+        roundTrip(OutputFormat::Hbs, "none", root);
         for (auto method : {"none", "deflate", "zlib"})
             roundTrip(OutputFormat::Zip, method, root);
         for (auto method : {"none", "lzma", "lzma2", "deflate", "bzip2", "zstd"})

@@ -28,6 +28,8 @@ namespace amber
         mango::u32 method = 0;
         mango::u64 compressed = 0;
         bool folder = false;
+        double packedPercent = -1; // Packed bytes as a percentage of original size, negative if unknown.
+        bool estimated = false;
         bool compressed_entry = false;
         bool stored = true;
         size_t segments = 0;

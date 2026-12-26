@@ -65,6 +65,8 @@ namespace amber
                     entry.compressed = metadata.compressed;
                     info.compressed_payload += metadata.compressed;
                     entry.stored = metadata.method == Compressor::NONE;
+                    if (entry.size && entry.compressed)
+                        entry.packedPercent = 100.0 * entry.compressed / entry.size;
                 }
 
                 info.uncompressed_bytes += node.size;
@@ -124,33 +126,7 @@ namespace amber
                 ++summary.fused_blocks;
         }
 
-        std::unordered_map<std::string, const hbs::File*> by_name;
-        by_name.reserve(info.files_info.size());
-        for (const auto& file : info.files_info)
-            by_name.emplace(file.filename, &file);
-
-        for (auto& entry : info.entries)
-        {
-            if (entry.folder)
-                continue;
-
-            auto found = by_name.find(entry.name);
-            if (found == by_name.end())
-                continue;
-
-            const hbs::File& file = *found->second;
-            entry.segments = file.segments.size();
-            entry.checksum = file.checksum;
-            if (!file.segments.empty())
-            {
-                const auto& block = info.blocks_info[file.segments.front().block];
-                entry.method = block.method;
-                entry.stored = block.method == Compressor::NONE;
-                entry.compressed_entry = block.method != Compressor::NONE;
-                if (file.segments.size() == 1)
-                    entry.compressed = block.compressed;
-            }
-        }
+        info.compressed_payload = summary.payload_compressed;
 
         for (auto& item : methods)
             summary.methods.push_back(item.second);
@@ -202,16 +178,26 @@ namespace amber
                 {
                     ++info.files;
                     info.uncompressed_bytes += file_entry.size;
-                    if (!file_entry.segments.empty())
+                    entry.method = info.blocks_info[file_entry.segments.front().block].method;
+                    double packed = 0;
+                    for (const auto& segment : file_entry.segments)
                     {
-                        const auto& block = info.blocks_info[file_entry.segments.front().block];
-                        entry.method = block.method;
-                        entry.stored = block.method == Compressor::NONE;
-                        entry.compressed_entry = block.method != Compressor::NONE;
-                        if (file_entry.segments.size() == 1)
-                            entry.compressed = block.compressed;
-                        info.compressed_payload += entry.compressed;
+                        const auto& block = info.blocks_info[segment.block];
+                        entry.compressed_entry |= block.method != Compressor::NONE;
+                        // Shared blocks have no individual packed lengths. Allocate
+                        // their payload proportionally and mark the displayed estimate.
+                        if (segment.size == block.uncompressed)
+                            packed += double(block.compressed);
+                        else if (block.uncompressed)
+                        {
+                            packed += double(segment.size) * block.compressed / block.uncompressed;
+                            entry.estimated |= block.method != Compressor::NONE;
+                        }
                     }
+                    entry.stored = !entry.compressed_entry;
+                    entry.compressed = u64(packed + 0.5);
+                    if (entry.size)
+                        entry.packedPercent = 100.0 * packed / entry.size;
                 }
                 info.entries.push_back(std::move(entry));
                 if (callback)

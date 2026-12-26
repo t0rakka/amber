@@ -101,7 +101,7 @@ namespace amber::archive
                     case Compressor::ZSTD:
                         // 7-Zip Zstd extension, version, level and reserved bytes.
                         h.insert(h.end(), {0x24, 4, 0xf7, 0x11, 1, 5, 1, 5,
-                                           u8(std::clamp(level * 2, 1, 20)), 0, 0});
+                                           u8(level), 0, 0});
                         break;
                     default:
                         MANGO_EXCEPTION("Unsupported 7z method.");

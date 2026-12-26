@@ -147,7 +147,7 @@ namespace amber::archive
 
         if (codec.supportsIncrementalOutput())
         {
-            auto status = codec.compressChunks(source, commit, options.level, 64 << 10, threads);
+            auto status = codec.compressChunks(source, commit, options.level, 128 << 10, threads);
             if (!status.success && !fallback)
                 MANGO_EXCEPTION("{}: {}", e.name, status.info);
         }
@@ -271,7 +271,7 @@ namespace amber::archive
         const size_t last = data.size - window;
         for (size_t offset : {size_t(0), last / 2, last})
         {
-            auto result = probe.compress(scratch, {data.address + offset, window}, 0);
+            auto result = probe.compress(scratch, {data.address + offset, window}, probe.levels().fast);
             if (!result.success || result.size < window * 995 / 1000)
                 return false;
             if (last < 2)
