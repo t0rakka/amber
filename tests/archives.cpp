@@ -278,6 +278,14 @@ static void countOverflow(const std::string& path)
     require(inspectArchive(path).files == entries.size(), "ZIP64 file count");
 }
 
+#if defined(_WIN32)
+// Mango's Windows entry point is WinMain; this console tool needs main.
+int main(int argc, const char** argv)
+{
+    return mangoMain(mango::CommandLine(argc, argv));
+}
+#endif
+
 int mangoMain(const mango::CommandLine&)
 {
     auto root = "amber-test-" + std::to_string(mango::Time::ms()) + "/";

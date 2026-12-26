@@ -313,6 +313,14 @@ namespace
     };
 }
 
+#if defined(_WIN32)
+// Mango's Windows entry point is WinMain; this console tool needs main.
+int main(int argc, const char** argv)
+{
+    return mangoMain(mango::CommandLine(argc, argv));
+}
+#endif
+
 int mangoMain(const mango::CommandLine& commands)
 {
     Settings config;

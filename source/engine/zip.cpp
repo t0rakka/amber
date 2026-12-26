@@ -12,17 +12,17 @@ namespace amber::archive
     {
         Header h, extra;
         const bool large = e.size >= UINT32_MAX || e.packed >= UINT32_MAX;
-        const bool far = central && e.offset >= UINT32_MAX;
-        if (large || far)
+        const bool farOffset = central && e.offset >= UINT32_MAX;
+        if (large || farOffset)
         {
             extra.le(1, 2);
-            extra.le((large ? 16 : 0) + (far ? 8 : 0), 2);
+            extra.le((large ? 16 : 0) + (farOffset ? 8 : 0), 2);
             if (large)
             {
                 extra.le(e.size, 8);
                 extra.le(e.packed, 8);
             }
-            if (far)
+            if (farOffset)
                 extra.le(e.offset, 8);
         }
         h.le(central ? 0x02014b50 : 0x04034b50, 4);
@@ -55,7 +55,7 @@ namespace amber::archive
         {
             h.le(0, 6);
             h.le(e.directory ? 16 : 0, 4);
-            h.le(far ? UINT32_MAX : e.offset, 4);
+            h.le(farOffset ? UINT32_MAX : e.offset, 4);
         }
         h.insert(h.end(), e.name.begin(), e.name.end());
         h.append(extra);
