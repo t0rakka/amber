@@ -102,6 +102,9 @@ namespace amber
         u64 bytes_in = 0;
         u64 bytes_out = 0;
         u64 bytes_done = 0;
+        u64 input_consumed = 0; // Includes HBS work pending a storage decision.
+        u64 limited_since = 0;
+        u64 last_input_ms = 0;
         u64 elapsed_ms = 0;
         u64 scan_ms = 0;
         u64 compress_ms = 0;
@@ -148,6 +151,7 @@ namespace amber
         void setPhase(Phase phase, std::string message = {});
         void setError(std::string error);
         void setArchive(std::string archive);
+        void setLimited(bool limited);
         void setMethod(std::string method, int level);
         void setScan(u64 files, u64 folders, u64 bytes, u64 scan_ms);
         void setLayout(std::vector<BlockView> blocks, std::vector<SmallFill> fills,
@@ -158,6 +162,7 @@ namespace amber
         int acquireWorker(size_t block_index, std::string label);
         void releaseWorker(int slot);
         void setBlockState(size_t index, BlockState state);
+        void advanceInput(u64 bytes);
         void setWritten(u64 input, u64 payload);
         void completeBlock(size_t index, u64 uncompressed, u64 compressed, BlockState state);
         void addBytesOut(u64 bytes);

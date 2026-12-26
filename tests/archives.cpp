@@ -5,6 +5,7 @@
 #include "engine/extract.hpp"
 #include <filesystem>
 #include <iostream>
+#include <random>
 
 namespace fs = std::filesystem;
 using namespace amber;
@@ -35,6 +36,8 @@ static void roundTrip(OutputFormat format, const std::string& method, const std:
     compressArchive({root + "input/"}, path, options, progress);
     auto result = progress.takeResult();
     require(result.phase == Phase::Done && result.readback_done == fs::file_size(path), "Write/readback failed");
+    if (format == OutputFormat::Hbs)
+        require(result.input_consumed == result.bytes_in, "Incorrect HBS meter total");
     require(inspectArchive(path).files == 3, "Missing file");
     progress.reset();
     verifyArchive(path, progress);
@@ -61,6 +64,200 @@ static void roundTrip(OutputFormat format, const std::string& method, const std:
         require(progress.takeResult().verify.errors == 1, "ZIP damage went unnoticed");
     }
     std::cout << path << " passed\n";
+}
+
+// A single large file has exclusive use of the 7z writer. Force a late
+// switch to Copy and check both the restored archive CRC and the file CRC.
+static void directCommit(const std::string& root)
+{
+    const auto source = root + "direct.bin";
+    std::string data(10 << 20, 'a');
+    std::mt19937 rng(37);
+    for (size_t i = 0; i < data.size() / 2; ++i)
+        data[i] = char(rng());
+    std::ofstream(source, std::ios::binary).write(data.data(), data.size());
+
+    CompressOptions options;
+    options.format = OutputFormat::SevenZip;
+    options.method = "lzma2";
+    options.verify_write = true;
+    for (int threshold : { 40, 95 })
+    {
+        const auto path = root + "direct-" + std::to_string(threshold) + ".7z";
+        options.store_threshold = threshold;
+        Progress progress;
+        progress.reset();
+        compressArchive({source}, path, options, progress);
+        auto result = progress.takeResult();
+        require(result.phase == Phase::Done && result.bytes_done == data.size(), "Direct commit progress");
+        require(result.readback_done == fs::file_size(path), "Direct commit readback");
+        require((fs::file_size(path) < data.size()) == (threshold == 95), "Unexpected raw fallback");
+        progress.reset();
+        extractArchive(path, path + ".out", true, progress);
+        require(progress.takeResult().phase == Phase::Done, "Direct commit extraction");
+        require(read(path + ".out/direct.bin") == data, "Direct commit bytes");
+    }
+}
+
+static void multiFileProgress(const std::string& root, bool serial, const std::string& method)
+{
+    const auto input = root + "parallel/";
+    fs::create_directory(input);
+    std::mt19937 rng(71);
+    std::string noise(256 * 1024, ' ');
+    for (char& byte : noise)
+        byte = char(rng());
+
+    // Mix compressed streams, late fallback and an explicitly stored file.
+    // The total must include each input byte once, regardless of commit order.
+    size_t total = 0;
+    for (int i = 0; i < 12; ++i)
+    {
+        std::string data = noise + std::string(4096 + i, 'x');
+        if (i % 2)
+            data += noise;
+        const auto name = std::to_string(i) + (i == 0 ? ".png" : ".bin");
+        std::ofstream(input + name, std::ios::binary).write(data.data(), data.size());
+        total += data.size();
+    }
+    CompressOptions options;
+    options.format = OutputFormat::SevenZip;
+    options.method = method;
+    options.one_file = serial;
+    options.verify_write = true;
+    const auto path = root + method + (serial ? "-serial.7z" : "-parallel.7z");
+    Progress progress;
+    progress.reset();
+    compressArchive({input}, path, options, progress);
+    auto result = progress.takeResult();
+    require(result.phase == Phase::Done && result.bytes_done == total &&
+            result.bytes_in == total, "Multi-file input accounting");
+    progress.reset();
+    verifyArchive(path, progress);
+    auto report = progress.takeResult().verify;
+    require(report.passed && report.checked == 12, "Multi-file checksums");
+    if (serial)
+    {
+        progress.reset();
+        extractArchive(path, path + ".out", true, progress);
+        require(progress.takeResult().phase == Phase::Done, "Serial extraction");
+        for (const auto& file : fs::directory_iterator(input))
+            require(read(file.path()) == read(fs::path(path + ".out") / file.path().filename()),
+                    "Serial stream ordering or raw fallback");
+    }
+}
+
+static void deferredWrites(const std::string& root)
+{
+    const auto input = root + "deferred/";
+    fs::create_directory(input);
+    std::mt19937 rng(71);
+    std::string data(16 << 20, 'a');
+    for (size_t i = 0; i < (2 << 20); ++i)
+        data[i] = char(rng());
+    std::ofstream(input + "main.bin", std::ios::binary).write(data.data(), data.size());
+    std::ofstream(input + "copy.png", std::ios::binary).write(data.data(), 32000);
+    std::ofstream(input + "empty");
+    for (int i = 0; i < 10; ++i)
+        std::ofstream(input + std::to_string(i) + ".txt") << std::string(200000, char('a' + i));
+
+    // At 6% the direct stream must rewind and replace its partial payload.
+    // The small text streams should remain compressed in either case.
+    for (int threshold : {6, 95})
+    {
+        CompressOptions options;
+        options.format = OutputFormat::SevenZip;
+        options.method = "lzma2";
+        options.verify_write = true;
+        options.store_threshold = threshold;
+        const auto path = root + "deferred-" + std::to_string(threshold) + ".7z";
+        Progress progress;
+        progress.reset();
+        compressArchive({input}, path, options, progress);
+        auto result = progress.takeResult();
+        require(result.phase == Phase::Done && result.bytes_done == data.size() + 2032000,
+                "Deferred input accounting");
+        require((fs::file_size(path) > data.size()) == (threshold == 6), "Deferred fallback");
+        require(result.readback_done == fs::file_size(path), "Deferred readback");
+        progress.reset();
+        extractArchive(path, path + ".out", true, progress);
+        require(progress.takeResult().phase == Phase::Done, "Deferred extraction");
+        for (const auto& file : fs::directory_iterator(input))
+            require(read(file.path()) == read(fs::path(path + ".out") / file.path().filename()),
+                    "Deferred member content");
+    }
+}
+
+static void rawScreening(const std::string& root)
+{
+    const auto input = root + "screen/";
+    fs::create_directories(input + "objects/pack/");
+    const auto pack = "objects/pack/pack-" + std::string(40, 'a') + ".pack";
+    const std::string plain(256 << 10, 'x');
+    std::ofstream(input + pack, std::ios::binary) << plain;
+    std::ofstream(input + "game.pack", std::ios::binary) << plain;
+    std::mt19937 random(17);
+    std::string tile(128 << 10, ' ');
+    for (char& c : tile)
+        c = char(random());
+    std::ofstream(input + "tiles.bin", std::ios::binary) << tile << tile;
+
+    for (bool raw : {true, false})
+    {
+        CompressOptions options;
+        options.format = OutputFormat::SevenZip;
+        options.method = "lzma2";
+        options.keep_raw = raw;
+        options.verify_write = true;
+        const auto path = root + (raw ? "screen.7z" : "force.7z");
+        Progress progress;
+        progress.reset();
+        compressArchive({input}, path, options, progress);
+        require(progress.takeResult().phase == Phase::Done, "Raw screening write");
+        // Only the Git pack should bypass compression. The second copy
+        // of the random tile should cost almost nothing in either mode.
+        const auto expected = tile.size() + (raw ? plain.size() : 0);
+        require(fs::file_size(path) >= expected && fs::file_size(path) < expected + 16384,
+                "Unexpected raw storage decision");
+        progress.reset();
+        extractArchive(path, path + ".out", true, progress);
+        require(progress.takeResult().phase == Phase::Done, "Raw screening extraction");
+        for (auto name : {pack, std::string("game.pack"), std::string("tiles.bin")})
+            require(read(input + name) == read(fs::path(path + ".out") / name), "Raw screening data");
+    }
+}
+
+// A large stored transfer triggers parallel CRC. If the waiting thread
+// steals a worker needing the writer lock, the old scheduler deadlocks.
+static void mixedSchedule(const std::string& root)
+{
+    const auto input = root + "schedule/";
+    fs::create_directory(input);
+    std::string data(8 << 20, 'x');
+    std::ofstream(input + "raw.jpg", std::ios::binary).write(data.data(), data.size());
+    for (int i = 0; i < 40; ++i)
+    {
+        data[0] = char(i);
+        std::ofstream(input + std::to_string(i) + ".dat", std::ios::binary)
+            .write(data.data(), i < 8 ? 4 << 20 : 4096);
+    }
+    const auto path = root + "scheduled.7z";
+    CompressOptions options;
+    options.format = OutputFormat::SevenZip;
+    options.method = "lzma2";
+    options.verify_write = true;
+    Progress progress;
+    progress.reset();
+    compressArchive({input}, path, options, progress);
+    auto result = progress.takeResult();
+    require(result.phase == Phase::Done && result.bytes_done == (40 << 20) + 32 * 4096,
+            "Mixed schedule input accounting");
+    progress.reset();
+    extractArchive(path, path + ".out", true, progress);
+    require(progress.takeResult().phase == Phase::Done, "Mixed schedule extraction");
+    for (const auto& file : fs::directory_iterator(input))
+        require(read(file.path()) == read(fs::path(path + ".out") / file.path().filename()),
+                "Scheduled output order");
 }
 
 static void countOverflow(const std::string& path)
@@ -96,6 +293,13 @@ int mangoMain(const mango::CommandLine&)
             roundTrip(OutputFormat::Zip, method, root);
         for (auto method : {"none", "lzma", "lzma2", "deflate", "bzip2", "zstd"})
             roundTrip(OutputFormat::SevenZip, method, root);
+        directCommit(root);
+        deferredWrites(root);
+        rawScreening(root);
+        mixedSchedule(root);
+        multiFileProgress(root, false, "lzma2");
+        multiFileProgress(root, true, "lzma2");
+        multiFileProgress(root, true, "lzma");
         countOverflow(root + "many.zip");
         fs::remove_all(root);
         return 0;

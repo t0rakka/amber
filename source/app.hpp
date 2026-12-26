@@ -147,7 +147,8 @@ namespace amber
             double finalNeedle = 0;
             double needle = 0;
             double peak = 0;
-            double range = 500;
+            double range = 20;
+            double graphRange = 20;
             double travel = 0;
         } m_meter;
         Instruments m_instruments {};
@@ -179,6 +180,7 @@ namespace amber
         std::vector<iris::Rect> m_method_btns;
         iris::Rect m_store_toggle {};
         iris::Rect m_verify_write {};
+        iris::Rect m_one_file {};
         iris::Rect m_threshold_minus {};
         iris::Rect m_threshold_plus {};
     };

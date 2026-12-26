@@ -519,6 +519,12 @@ namespace amber
                     requestRedraw();
                     return;
                 }
+                if (m_options.supportsSingleFileMode() && m_one_file.contains(x, y))
+                {
+                    m_options.one_file = !m_options.one_file;
+                    requestRedraw();
+                    return;
+                }
                 if (m_verify_write.contains(x, y))
                 {
                     m_options.verify_write = !m_options.verify_write;
@@ -923,6 +929,12 @@ namespace amber
         theme::checkbox(ui, m_store_toggle, "Store incompressible raw", m_options.keep_raw, codec);
         theme::checkbox(ui, m_verify_write, "Verify after compression", m_options.verify_write);
 
+        m_one_file = {};
+        if (m_options.supportsSingleFileMode())
+        {
+            m_one_file = {px(332), height - px(61), width - px(344), px(30)};
+            theme::checkbox(ui, m_one_file, width < px(500) ? "Serial" : "One file at a time", m_options.one_file);
+        }
         m_compress_btn = { px(24), height - px(64), px(160), px(36) };
         m_cancel_btn = { px(196), height - px(64), px(120), px(36) };
         theme::button(ui, m_compress_btn, "Compress", true, true, 14);

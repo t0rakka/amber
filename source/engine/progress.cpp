@@ -102,6 +102,8 @@ namespace amber
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_state.phase = phase;
+        if (phase == Phase::Compressing)
+            m_state.last_input_ms = mango::Time::ms() - m_started_ms;
         if (!message.empty())
             m_state.message = std::move(message);
         if (!m_frozen)
@@ -122,6 +124,15 @@ namespace amber
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_state.archive = std::move(archive);
+    }
+
+    void Progress::setLimited(bool limited)
+    {
+        std::lock_guard lock(m_mutex);
+        if (!limited)
+            m_state.limited_since = 0;
+        else if (!m_state.limited_since)
+            m_state.limited_since = 1 + mango::Time::ms() - m_started_ms;
     }
 
     void Progress::setMethod(std::string method, int level)
@@ -265,9 +276,17 @@ namespace amber
         // represent hundreds of MiB already counted by the progress callback.
     }
 
+    void Progress::advanceInput(u64 bytes)
+    {
+        std::lock_guard lock(m_mutex);
+        m_state.input_consumed += bytes;
+    }
+
     void Progress::setWritten(u64 input, u64 payload)
     {
         std::lock_guard lock(m_mutex);
+        if (input > m_state.bytes_done)
+            m_state.last_input_ms = mango::Time::ms() - m_started_ms;
         m_state.bytes_done = input;
         m_state.bytes_out = payload;
 

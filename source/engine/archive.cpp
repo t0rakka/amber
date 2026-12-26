@@ -7,6 +7,10 @@
 #include <mango/filesystem/hbs.hpp>
 #include <fmt/format.h>
 #include <filesystem>
+#include <atomic>
+#include <cstring>
+#include <mutex>
+#include <algorithm>
 #include <unordered_set>
 
 namespace amber::archive
@@ -41,7 +45,6 @@ namespace amber::archive
     }
 
     static constexpr size_t chunk = 4 << 20;
-    static constexpr u64 batchLimit = 128ull << 20;
     static constexpr u64 fileLimit = 1ull << 30;
 
     static void verifyOutput(const fs::path& path, const Output& out, Progress& progress)
@@ -66,59 +69,143 @@ namespace amber::archive
             MANGO_EXCEPTION("Written archive CRC mismatch.");
     }
 
-    struct Payload
+    struct Meter
     {
-        std::vector<u8> data;
-        size_t offset = 0;
-        std::exception_ptr error;
+        Progress& progress;
+        std::mutex mutex;
+        u64 processed = 0;
+        u64 packed = 0;
+
+        void advance(u64 input, u64 output)
+        {
+            // Progress-only callbacks are useful even with no output bytes.
+            // Never take the archive writer lock to publish worker activity.
+            if (!input && !output)
+                return;
+            std::lock_guard lock(mutex);
+            processed += input;
+            packed += output;
+            progress.setWritten(processed, packed);
+        }
     };
 
-    static void encode(Entry& e, Payload& payload, const std::string& path,
-                       const Compressor& codec, const CompressOptions& options)
+    // Called with exclusive access to the archive when streaming directly.
+    // In that case the output stays contiguous until the file is complete.
+    static void encode(Entry& e, std::vector<u8>& data, Output* direct,
+                       const Compressor& codec, const CompressOptions& options, Meter& meter, unsigned threads)
     {
-        if (!e.size || e.size > fileLimit)
-            return;
-        auto& data = payload.data;
-        data.resize(e.size);
-        std::ifstream input(nativePath(path), std::ios::binary);
-        if (!input.read(reinterpret_cast<char*>(data.data()), data.size()))
-            MANGO_EXCEPTION("Cannot read {}", path);
         ConstMemory source(data.data(), data.size());
-        e.crc = crc32(0, source);
-        if (options.method == "none" || (options.keep_raw && isStoreFormat(e.name)))
-            return;
-
-        std::vector<u8> compressed(codec.bound(e.size));
-        auto status = codec.compress({compressed.data(), compressed.size()}, source, options.level);
-        if (!status.success)
-            MANGO_EXCEPTION("{}: {}", path, status.info);
-        // ZIP method 8 contains raw Deflate. Mango's zlib encoder emits
-        // RFC 1950 framing (CMF/FLG and Adler-32) around the same bitstream.
         const bool wrapped = codec.method == Compressor::ZLIB;
         const size_t prefix = wrapped ? 2 : codec.method == Compressor::LZMA ? 5 :
                               codec.method == Compressor::LZMA2 ? 1 : 0;
         const size_t suffix = wrapped ? 4 : 0;
-        if (status.size <= prefix + suffix || status.size > compressed.size())
-            MANGO_EXCEPTION("Invalid compressed size for {}", path);
-        if (wrapped && ((compressed[0] & 15) != 8 || (compressed[1] & 32) ||
-                        (compressed[0] * 256 + compressed[1]) % 31))
-            MANGO_EXCEPTION("Invalid zlib header for {}", path);
-        u64 size = status.size - prefix - suffix;
-        if (options.keep_raw && size * 100 > e.size * options.store_threshold)
+        const u64 threshold = options.keep_raw ? e.size * options.store_threshold / 100 : UINT64_MAX;
+        const u32 checkpoint = direct ? direct->checksum : 0;
+        std::vector<u8> compressed;
+        u64 processed = 0;
+        u64 emitted = 0;
+        bool fallback = false;
+
+        auto commit = [&](ConstMemory bytes, size_t consumed)
+        {
+            check(meter.progress);
+            Bytes span(bytes.address, bytes.size);
+            // Capture Mango's properties separately for the 7z coder record.
+            // ZIP method 8 strips the RFC 1950 header and Adler-32 trailer.
+            if (e.properties.size() < prefix)
+            {
+                size_t n = std::min(prefix - e.properties.size(), span.size());
+                if (n)
+                    e.properties.append(span.first(n));
+                span = span.subspan(n);
+            }
+            if (emitted + span.size() > threshold + (options.keep_raw ? suffix : 0))
+            {
+                fallback = true;
+                return false;
+            }
+            // Publish input before any potentially blocking output I/O.
+            if (consumed > processed)
+                meter.advance(consumed - processed, 0);
+            processed = consumed;
+            if (!span.empty())
+            {
+                if (direct)
+                    direct->put(span);
+                else
+                    compressed.insert(compressed.end(), span.begin(), span.end());
+            }
+            // The final four bytes of zlib output are never part of the ZIP.
+            const auto payload = [&](u64 n) { return n > suffix ? n - suffix : 0; };
+            meter.advance(0, payload(emitted + span.size()) - payload(emitted));
+            emitted += span.size();
+            return true;
+        };
+
+        if (codec.supportsIncrementalOutput())
+        {
+            auto status = codec.compressChunks(source, commit, options.level, 64 << 10, threads);
+            if (!status.success && !fallback)
+                MANGO_EXCEPTION("{}: {}", e.name, status.info);
+        }
+        else
+        {
+            // Whole-buffer encoders cannot report progress earlier. Avoid an
+            // extra temporary and copy through the callback adapter.
+            compressed.resize(codec.bound(e.size));
+            auto status = codec.compress({compressed.data(), compressed.size()}, source, options.level);
+            if (!status.success || status.size <= prefix + suffix || status.size > compressed.size())
+                MANGO_EXCEPTION("{}: invalid compressed data {}", e.name, status.info);
+            if (prefix)
+            {
+                e.properties.append({compressed.data(), prefix});
+                compressed.erase(compressed.begin(), compressed.begin() + prefix);
+            }
+            compressed.resize(status.size - prefix);
+            emitted = compressed.size();
+            fallback = emitted - suffix > threshold;
+            if (!fallback)
+                meter.advance(e.size, emitted - suffix);
+        }
+
+        if (fallback)
+        {
+            // Once emitted bytes exceed the whole-file limit, compression can
+            // never recover. The replacement is longer than the speculative
+            // prefix, so no truncation of the partial archive is necessary.
+            if (direct)
+            {
+                direct->file.seekp(e.offset);
+                direct->position = e.offset;
+                direct->checksum = checkpoint;
+            }
+            e.properties.clear();
+            const u64 counted = codec.supportsIncrementalOutput() ? emitted - std::min<u64>(emitted, suffix) : 0;
+            meter.advance(e.size - processed, e.size - counted);
             return;
+        }
+        if (emitted <= suffix || e.properties.size() != prefix)
+            MANGO_EXCEPTION("Incomplete compressed stream for {}", e.name);
+        if (wrapped)
+        {
+            const auto& header = e.properties;
+            if ((header[0] & 15) != 8 || (header[1] & 32) || (header[0] * 256 + header[1]) % 31)
+                MANGO_EXCEPTION("Invalid zlib header for {}", e.name);
+            e.properties.clear();
+        }
         e.compressed = true;
-        e.packed = size;
-        if (!wrapped)
-            e.properties.assign(compressed.begin(), compressed.begin() + prefix);
-        payload.offset = prefix;
-        compressed.resize(status.size - suffix);
-        data.swap(compressed);
+        e.packed = emitted - suffix;
+        if (!direct)
+        {
+            compressed.resize(e.packed);
+            data.swap(compressed);
+        }
     }
 
     // Large files bypass whole-file codecs. ZIP needs the CRC before the
     // payload, so compare both passes before allowing a source-change pardon.
     static void storeLarge(Output& out, Entry& e, const std::string& path,
-                           bool zip, Progress& progress, u64 done)
+                           bool zip, Meter& meter)
     {
         std::ifstream input(nativePath(path), std::ios::binary);
         std::vector<u8> buffer(chunk);
@@ -127,7 +214,7 @@ namespace amber::archive
             u32 crc = 0;
             for (u64 pos = 0; pos < e.size;)
             {
-                check(progress);
+                check(meter.progress);
                 size_t n = std::min<u64>(chunk, e.size - pos);
                 if (!input.read(reinterpret_cast<char*>(buffer.data()), n))
                     MANGO_EXCEPTION("Cannot read {}", path);
@@ -136,7 +223,7 @@ namespace amber::archive
                 if (write)
                 {
                     out.put({buffer.data(), n});
-                    progress.setWritten(done + pos, out.position);
+                    meter.advance(n, n);
                 }
             }
             return crc;
@@ -151,6 +238,43 @@ namespace amber::archive
         if (zip && e.crc != sum)
             MANGO_EXCEPTION("File changed between CRC and write: {}", path);
         e.crc = sum;
+    }
+
+    static bool gitPack(std::string_view name)
+    {
+        // Git pack entries already contain deflated data. Do not classify
+        // arbitrary game assets with a .pack extension as Git archives.
+        constexpr std::string_view prefix = "objects/pack/pack-";
+        const auto pos = name.rfind(prefix);
+        if (pos == name.npos || (pos && name[pos - 1] != '/') || !name.ends_with(".pack"))
+            return false;
+        const auto id = name.substr(pos + prefix.size(), name.size() - pos - prefix.size() - 5);
+        return (id.size() == 40 || id.size() == 64) &&
+               id.find_first_not_of("0123456789abcdef") == id.npos;
+    }
+
+    static bool looksPacked(const Compressor& probe, ConstMemory data)
+    {
+        // Opaque inputs such as Git LFS objects have no useful extension.
+        // Require near-zero savings in every sample. Mixed samples and failed
+        // probes go through the requested encoder and its exact size check.
+        constexpr size_t window = 128 << 10;
+        if (!probe.compress || data.size < window)
+            return false;
+        // Long repeating tiles can look random in an isolated window.
+        if (data.size >= 2 * window && !std::memcmp(data.address, data.address + data.size / 2, 4096))
+            return false;
+        Buffer scratch(probe.bound(window));
+        const size_t last = data.size - window;
+        for (size_t offset : {size_t(0), last / 2, last})
+        {
+            auto result = probe.compress(scratch, {data.address + offset, window}, 0);
+            if (!result.success || result.size < window * 995 / 1000)
+                return false;
+            if (last < 2)
+                break;
+        }
+        return true;
     }
 
     void write(const std::vector<std::string>& inputs, const std::string& path,
@@ -168,6 +292,23 @@ namespace amber::archive
             check(progress);
             progress.setScan(scan.files.size(), scan.folders.size(), scan.bytes, Time::ms() - start);
         });
+        const bool threaded = options.supportsSingleFileMode();
+        const bool serial = threaded && options.one_file;
+        const bool screen = threaded && options.keep_raw && options.store_threshold <= 95;
+        Compressor probe;
+        if (screen)
+        {
+            for (const auto& candidate : getCompressors())
+                if (candidate.method == Compressor::ZSTD)
+                    probe = candidate;
+        }
+        const size_t cores = std::clamp(ThreadPool::getInstance().size(), 1, 32);
+        const size_t lanes = threaded ? std::min<size_t>(32, cores + cores / 2) :
+                             zip ? 8 : std::min<size_t>(16, cores);
+        const u64 batchLimit = threaded ? 256ull << 20 : 128ull << 20;
+        if (threaded)
+            progress.setPhase(Phase::Planning, "Planning compression");
+
         std::vector<Entry> entries;
         std::unordered_set<std::string> seen;
         std::vector<fs::file_time_type> times;
@@ -199,6 +340,69 @@ namespace amber::archive
 #endif
             entries.back().modified = std::chrono::time_point_cast<std::chrono::system_clock::duration>(modified);
         }
+        // Preserve the input indices for timestamps and change review. Only
+        // the work lists are reordered. The 7z index follows physical offsets.
+        struct Work
+        {
+            size_t index;
+            u64 size;
+            unsigned threads;
+            bool store;
+        };
+        std::vector<Work> streams, copies, buffered;
+        for (size_t i = 0; i < tree.files.size(); ++i)
+        {
+            check(progress);
+            const auto& file = tree.files[i];
+            const bool store = !file.size || file.size > fileLimit || method == "none" ||
+                               (options.keep_raw && isStoreFormat(file.name)) || (screen && gitPack(file.name));
+            const bool large = file.size >= (16ull << 20);
+            size_t threads = 1;
+            if (threaded && !store && file.size >= (2ull << 20))
+            {
+                const size_t block = serial || large || tree.files.size() == 1 ? 1 << 20 : 8 << 20;
+                threads = method == "lzma" ? 2 : std::max<size_t>(2, (file.size + block - 1) / block);
+            }
+            const Work job {i, file.size, unsigned(std::min(threads, cores)), store};
+            if (serial || tree.files.size() == 1)
+                streams.push_back(job);
+            else if (store && (file.size > fileLimit || (!zip && file.size >= chunk)))
+                copies.push_back(job);
+            else if (file.size >= batchLimit || (large && method == "lzma2" && !store))
+                streams.push_back(job);
+            else
+                buffered.push_back(job);
+        }
+        if (threaded && !serial)
+        {
+            // Several medium LZMA2 inputs can share the CPU more effectively
+            // than a succession of short exclusive streams. A lone stream
+            // still gets the full encoder budget and can write directly.
+            constexpr u64 mediumLimit = 64ull << 20;
+            if (method == "lzma2" && cores >= 4 &&
+                std::count_if(streams.begin(), streams.end(),
+                              [](const Work& w) { return w.size < mediumLimit; }) > 1)
+            {
+                auto split = std::stable_partition(streams.begin(), streams.end(),
+                                            [](const Work& w) { return w.size >= mediumLimit; });
+                for (auto it = split; it != streams.end(); ++it)
+                {
+                    it->threads = unsigned(std::min<size_t>(cores / 2, (it->size + chunk - 1) / chunk));
+                    buffered.push_back(*it);
+                }
+                streams.erase(split, streams.end());
+            }
+            // Within a job the codec and level are constant. Input size is
+            // the cost estimate, with known copies last in the worker list.
+            auto earlier = [](const Work& a, const Work& b)
+            {
+                return a.store != b.store ? !a.store : a.size > b.size;
+            };
+            std::stable_sort(streams.begin(), streams.end(), earlier);
+            std::stable_sort(copies.begin(), copies.end(), earlier);
+            std::stable_sort(buffered.begin(), buffered.end(), earlier);
+        }
+
         const u64 ready = Time::ms();
         progress.setScan(tree.files.size(), tree.folders.size(), tree.bytes, ready - start);
         progress.setPhase(Phase::Compressing, "Compressing files");
@@ -236,57 +440,139 @@ namespace amber::archive
             out.file.seekp(32);
         }
 
-        // Bound both pending payloads and simultaneous codec workspaces.
-        u64 done = 0;
-        const size_t lanes = method == "lzma2" ? 2 : 8;
-        for (size_t i = 0; i < tree.files.size();)
+        Meter meter {progress};
+        auto append = [&](const Work& job, Bytes data)
         {
             check(progress);
-            const size_t first = i;
-            u64 budget = 0;
-            do
+            auto& e = entries[tree.folders.size() + job.index];
+            e.offset = out.position;
+            if (zip)
+                zipLocal(out, e);
+            out.put(data);
+        };
+
+        // Only the archive thread receives a destination. CRC calculations
+        // can steal pool tasks, so a worker must never wait for the writer
+        // or a scheduler slot while that thread is waiting for its CRC.
+        auto process = [&](const Work& job, std::vector<u8>& data, bool foreground)
+        {
+            check(progress);
+            auto& e = entries[tree.folders.size() + job.index];
+            const auto& source = tree.files[job.index].source;
+            if (foreground && job.store && (e.size > fileLimit || (!zip && e.size >= chunk)))
             {
-                budget += tree.files[i++].size;
-            } while (i < tree.files.size() && i - first < lanes && budget + tree.files[i].size <= batchLimit);
-            std::vector<Payload> batch(i - first);
-            ConcurrentQueue queue;
-            for (size_t j = first; j < i; ++j)
+                e.offset = out.position;
+                storeLarge(out, e, source, zip, meter);
+                return;
+            }
+
+            data.resize(e.size);
+            std::ifstream input(nativePath(source), std::ios::binary);
+            if (!input || (e.size && !input.read(reinterpret_cast<char*>(data.data()), data.size())))
+                MANGO_EXCEPTION("Cannot read {}", source);
+            e.crc = crc32(0, {data.data(), data.size()});
+
+            if (!job.store && !looksPacked(probe, {data.data(), data.size()}))
             {
-                queue.enqueue([&, j]
+                const bool direct = foreground && !zip && codec.supportsIncrementalOutput();
+                if (direct)
+                    e.offset = out.position;
+                encode(e, data, direct ? &out : nullptr, codec, options, meter, job.threads);
+                if (direct && e.compressed)
+                    return;
+            }
+            else
+                meter.advance(e.size, e.size);
+
+            if (foreground)
+                append(job, data);
+        };
+
+        size_t encoded = 0, copied = 0, next = 0;
+        ConcurrentQueue queue;
+        while (encoded < streams.size() || copied < copies.size() || next < buffered.size())
+        {
+            check(progress);
+            // Alternate CPU-heavy streams with cheap raw transfers. During a
+            // copy almost the entire thread budget is available to encoders.
+            const Work* front = nullptr;
+            if (encoded < streams.size() && (copied == copies.size() || encoded <= copied))
+                front = &streams[encoded++];
+            else if (copied < copies.size())
+                front = &copies[copied++];
+
+            const size_t slots = lanes - (front ? front->threads : 0);
+            // Raw streams use a fixed-size copy buffer. Reserve the full
+            // input budget for useful work while the writer is occupied.
+            const u64 budget = !front || front->store ? batchLimit :
+                std::min<u64>(32ull << 20, front->size / 2);
+            const size_t first = next;
+            u64 bytes = 0;
+            while (next < buffered.size() && next - first < 512 &&
+                   buffered[next].threads <= slots && buffered[next].size <= budget - bytes)
+            {
+                bytes += buffered[next++].size;
+            }
+
+            // Thread costs decrease through the sorted list. The most
+            // expensive simultaneous set is therefore the first one.
+            const size_t count = next - first;
+            size_t workers = 0, cost = 0;
+            while (workers < count && cost + buffered[first + workers].threads <= slots)
+                cost += buffered[first + workers++].threads;
+            if (threaded)
+                progress.setLimited(cost + (front ? front->threads : 0) < cores);
+            std::vector<std::vector<u8>> pending(count);
+            std::atomic<size_t> cursor {first};
+            std::mutex errors;
+            std::exception_ptr failure;
+            auto stop = [&]
+            {
+                cursor.store(next);
+                std::lock_guard lock(errors);
+                if (!failure)
+                    failure = std::current_exception();
+            };
+            auto prepare = [&]
+            {
+                try
                 {
-                    auto& payload = batch[j - first];
-                    try
-                    {
-                        check(progress);
-                        encode(entries[tree.folders.size() + j], payload, tree.files[j].source, codec, options);
-                    }
-                    catch (...)
-                    {
-                        payload.error = std::current_exception();
-                    }
-                });
+                    for (size_t i = cursor++; i < next; i = cursor++)
+                        process(buffered[i], pending[i - first], false);
+                }
+                catch (...)
+                {
+                    stop();
+                }
+            };
+            try
+            {
+                for (size_t i = front ? 0 : 1; i < workers; ++i)
+                    queue.enqueue(prepare);
+                if (front)
+                {
+                    std::vector<u8> input;
+                    process(*front, input, true);
+                }
+                else
+                    prepare();
+            }
+            catch (...)
+            {
+                stop();
             }
             queue.wait();
-            for (size_t j = first; j < i; ++j)
-            {
-                check(progress);
-                auto& payload = batch[j - first];
-                if (payload.error)
-                    std::rethrow_exception(payload.error);
-                auto& e = entries[tree.folders.size() + j];
-                e.offset = out.position;
-                if (e.size > fileLimit)
-                    storeLarge(out, e, tree.files[j].source, zip, progress, done);
-                else
-                {
-                    if (zip)
-                        zipLocal(out, e);
-                    out.put(Bytes(payload.data).subspan(payload.offset));
-                }
-                done += e.size;
-                progress.setWritten(done, out.position);
-            }
+            if (failure)
+                std::rethrow_exception(failure);
+            for (size_t i = first; i < next; ++i)
+                append(buffered[i], pending[i - first]);
         }
+        progress.setLimited(false);
+        // 7z assigns streams to nonempty files in physical order. Empty files
+        // and folders consume no stream, even if offsets coincide.
+        if (!zip && !serial)
+            std::stable_sort(entries.begin() + tree.folders.size(), entries.end(),
+                             [](const Entry& a, const Entry& b) { return a.offset < b.offset; });
         if (zip)
             zipFinish(out, entries);
         else
@@ -317,6 +603,6 @@ namespace amber::archive
         if (fs::exists(fs::symlink_status(dest)))
             MANGO_EXCEPTION("Output already exists: {}", path);
         fs::rename(temp, dest);
-        progress.finish(Phase::Done, fmt::format("Compressed {} → {}", formatBytes(done), formatBytes(out.position)));
+        progress.finish(Phase::Done, fmt::format("Compressed {} → {}", formatBytes(tree.bytes), formatBytes(out.position)));
     }
 }

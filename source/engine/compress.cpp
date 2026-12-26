@@ -29,7 +29,7 @@ namespace amber
         }
 
         // Forwards the events from the archive writer to the UI
-        class ProgressObserver : public hbs::WriteObserver
+        class ProgressObserver : public hbs::InputObserver
         {
         public:
             ProgressObserver(Progress& progress)
@@ -144,6 +144,11 @@ namespace amber
                     case Stage::Wait: state = BlockState::Pending; break;
                 }
                 m_progress.setBlockState(block, state);
+            }
+
+            void onInput(u64 bytes) override
+            {
+                m_progress.advanceInput(bytes);
             }
 
             void onWriteProgress(u64 input, u64 payload) override

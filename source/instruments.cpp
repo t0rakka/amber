@@ -57,7 +57,9 @@ namespace amber
         auto& m = m_meter;
         const bool readback = job.phase == Phase::Verifying && job.readback_started;
         // The meter's byte counter must remain monotonic across the phase change.
-        const u64 processed = job.bytes_done + job.readback_done;
+        // HBS can defer an entire split file while deciding whether to fuse
+        // it. Count the input once, never add encoder bytes to committed bytes.
+        const u64 processed = std::max(job.input_consumed, job.bytes_done) + job.readback_done;
         const u64 time = job.elapsed_ms;
         const double dt = double(time - m.lastTime) / 1000;
         constexpr u64 pulseMs = 20;
@@ -86,8 +88,19 @@ namespace amber
         m.peak = std::max(m.peak, current);
         const double average = rate(job.bytes_done, time);
         m.needle = report ? average : m.needle + (current - m.needle) * (1 - std::exp(-dt * 10));
-        while (m.range < std::max(m.peak, m.needle))
-            m.range *= 2;
+        // The graph must contain every visible spike. The needle should
+        // recover as soon as the short speed window drops a fast raw copy.
+        const double visible = *std::max_element(m.pulse.begin(), m.pulse.end());
+        auto scale = [](double& range, double target)
+        {
+            while (range < target)
+                range *= 2;
+            while (range > 20 && target < .4 * range)
+                range *= .5;
+        };
+        const double live = std::max(current, m.needle);
+        scale(m.range, report ? std::max(m.peak, average) : live);
+        scale(m.graphRange, std::max(visible, live));
 
         const size_t busy = std::count_if(job.worker_views.begin(), job.worker_views.end(),
             [](const WorkerView& worker) { return worker.busy; });
@@ -105,7 +118,7 @@ namespace amber
             dial.activity = float(1-t);
             dial.seconds += float(t * .55);
         }
-        dial.peak = float(m.peak / m.range);
+        dial.peak = float((report ? m.peak : live) / m.range);
         dial.fraction = float(job.fraction);
         dial.mode = report ? -1 : m_job_kind == JobKind::Extract ? 2 : (readback || m_job_kind == JobKind::Verify) ? 3 : 1;
 
@@ -140,7 +153,7 @@ namespace amber
             }
             std::array<float, 482> curve;
             for (size_t i = 0; i < count - 1; ++i)
-                curve[i] = float(m.pulse[(tick + i + 2) % count] / m.range);
+                curve[i] = float(m.pulse[(tick + i + 2) % count] / m.graphRange);
             curve.back() = float(time % pulseMs) / pulseMs;
             m_renderer.setPulse(curve);
         }
@@ -152,7 +165,7 @@ namespace amber
         for (size_t i = 0; i < 32; ++i)
         {
             // The compact summary and the full trace cover the same interval.
-            pack(i, (i == 31 ? current : m.pulse[(tick + m.pulse.size() - (30-i)*16) % m.pulse.size()]) / m.range);
+            pack(i, (i == 31 ? current : m.pulse[(tick + m.pulse.size() - (30-i)*16) % m.pulse.size()]) / m.graphRange);
             const size_t n = std::min<size_t>(32, job.ratio_count);
             const float ratio = n ? job.recent_ratios[(job.ratio_count - 1 - i%n)%32] : 1;
             pack(32+i, theme::current.pulse && i >= n ? 0 : ratio);
@@ -167,7 +180,8 @@ namespace amber
         const int x = int(d.x), y = int(d.y);
         const auto& c = ui.colors;
         const float radius = d.radius;
-        const bool gib = m_meter.range >= 8192;
+        // Never round a running LZMA encoder to 0.0 GiB/s after a spike.
+        const bool gib = m_meter.needle >= 8192;
         const double unit = gib ? 1024.0 : 1.0;
         const int points = std::clamp(int(38 * radius / ui.px(200)), 16, 54);
         const bool compact = radius < ui.px(150);
@@ -191,7 +205,7 @@ namespace amber
             // Match Galaxy's inset plot and its quarter-height grid lines.
             for (int tick = 0; tick <= 4; tick += compact ? 4 : 2)
             {
-                const double mark = m_meter.range * (4 - tick) / (4 * unit);
+                const double mark = m_meter.graphRange * (4 - tick) / (4 * unit);
                 const auto label = gib && tick != 4 ? fmt::format("{:.1f}", mark) : fmt::format("{:.0f}", mark);
                 const float v = .07f + .87f * tick / 4;
                 ui.label(x-int(.85f*radius), y+int((.04f+.70f*v)*radius), label, c.muted,
@@ -231,7 +245,18 @@ namespace amber
         const char* title = compress ? "COMPRESS" : readback ? "READBACK" :
                             m_job_kind != JobKind::Verify ? "EXTRACT" :
                             m_fast_verify ? "FAST VERIFY" : m_archive.can_fast_verify ? "FULL VERIFY" : "VERIFY";
-        drawHeader(ui, width, title, snap.archive);
+        const bool encoding = compress && !cancelling && snap.phase == Phase::Compressing &&
+                              m_options.format == OutputFormat::SevenZip && snap.bytes_done < snap.bytes_in;
+        const bool limited = encoding && snap.limited_since && snap.elapsed_ms >= snap.limited_since + 350;
+        const bool stalled = encoding && snap.elapsed_ms >= snap.last_input_ms + 500;
+        const char* warning = limited ? "WARNING   /   7z parallelism limited" :
+                              stalled ? "WARNING   /   7z waiting for progress" : nullptr;
+        const auto flash = snap.elapsed_ms % 1200 < 800 ? c.yellow : c.muted;
+        const bool compactWarning = warning && d.graphW <= 0;
+        drawHeader(ui, width, compactWarning ? "WARNING" : title, compactWarning ? "" : snap.archive);
+        if (compactWarning)
+            ui.caption({px(228), px(12), std::max(0, width - px(460)), px(24)},
+                       limited ? "7z parallelism limited" : "7z waiting for progress", flash, 12);
         drawInstrument(ui);
 
         if (d.radius > 0)
@@ -268,8 +293,11 @@ namespace amber
         {
             const int y = height - px(164);
             const int w = width/2 - margin;
-            ui.caption({margin, y, w, px(20)}, m_options.format == OutputFormat::Zip ?
-                "ZIP    /    PER FILE" : "7z    /    NON-SOLID", theme::current.secondary, 12);
+            const char* label = m_options.format == OutputFormat::Zip ? "ZIP    /    PER FILE" :
+                m_options.supportsSingleFileMode() && m_options.one_file ? "7z    /    ONE FILE AT A TIME" :
+                "7z    /    NON-SOLID";
+            ui.caption({margin, y, w, px(20)}, warning ? warning : label,
+                       warning ? flash : theme::current.secondary, 12);
             ui.caption({margin, y + px(28), w, px(24)},
                 fmt::format("{} files    /    {}", snap.files, formatBytes(snap.bytes_in)), c.white, 14);
             drawBar(ui, {margin, y + px(62), w, px(6)}, float(snap.fraction), theme::current.secondary);

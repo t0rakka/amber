@@ -27,9 +27,35 @@ the same ZIP compatibility. For 7z, Zstandard requires a reader supporting the
 7-Zip Zstd extension. Choose LZMA or LZMA2 for wider compatibility. Amber lists
 only encoders available in the installed Mango build.
 
-ZIP and 7z compress independent files in parallel. Amber uses Mango's whole-file
-codecs, so individual files over 1 GiB stream directly to storage without
-compression. The limit applies even when raw fallback is disabled. LZMA and LZMA2
+ZIP and 7z use one archive writer. Workers encode independent files into
+private buffers and report consumed bytes, even while the writer is busy.
+The throughput display counts all processed input, including raw copies.
+Only the writer appends data and updates the archive CRC. It can therefore
+rewind a speculative 7z stream and replace it with raw bytes. ZIP needs
+final sizes for its local headers and buffers compressed members.
+
+For 7z LZMA and LZMA2, Amber plans the work from file sizes and the raw
+storage rules. It starts larger compression jobs first and alternates direct
+streams with large raw copies. Workers prepare other files during both.
+Several 16–64 MiB LZMA2 files can share the CPU. A single large LZMA2
+stream gets up to the pool size in encoder threads (maximum 32). Classic
+LZMA uses at most two threads per file and favors parallel files.
+
+Each batch contains up to 512 buffered files. Buffered input is limited to
+32 MiB alongside a direct compressed stream, or up to 256 MiB for 7z LZMA
+and LZMA2 without one. Other codecs use a 128 MiB limit. The foreground
+file, encoder workspaces and output buffers are additional memory costs.
+The 7z warnings distinguish limited scheduled parallelism (350 ms) from a
+gap in input progress (500 ms).
+
+For 7z LZMA and LZMA2, **One file at a time** dedicates the encoder budget
+to a single file and writes each output chunk in order, reusing one input
+buffer. This lowers peak memory on multi-file jobs. Parallel files remain
+the default for throughput, especially with small files. Writes use normal
+OS buffering. Enable verification for a complete readback before publication.
+
+Amber still loads each compression input into memory. Files over 1 GiB stream
+directly to storage without compression. The limit applies even when raw fallback is disabled. LZMA and LZMA2
 use levels 0–10. Level 6 uses a 4 MiB dictionary. Each step doubles the
 dictionary up to 64 MiB, capped by the file size. Both writers preserve empty folders and file
 modification times. They do not write encryption or platform permissions.
@@ -40,6 +66,13 @@ sets the largest encoded size worth keeping as a percentage of the original.
 Balanced and Fast extract use 95%, Small archive uses 98%. Unchecking the box
 tries compression even for known formats. In HBS, failed or expanding blocks still
 fall back to raw storage, and files over 2 GiB always stay raw.
+
+For 7z LZMA and LZMA2 with raw storage enabled and a threshold of 95% or
+lower, Amber also stores Git object packs directly. For other files of at
+least 128 KiB it uses Zstandard, when available, to sample the beginning,
+middle and end. If all samples save less than about 0.5%, Amber can store
+the file directly. This can miss compressible regions between samples.
+Choose Small archive or disable raw storage to skip this shortcut.
 
 For split files Amber tries to keep the whole file directly mappable when
 the combined savings fall short. Pending compressed data is limited to 64 MiB

@@ -9,6 +9,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <mutex>
+#include <thread>
+#include <mango/core/thread.hpp>
 #include <filesystem>
 #include <mango/filesystem/hbs.hpp>
 
@@ -279,17 +282,11 @@ namespace amber
             report.ran = check_checksums;
             u64 done = 0;
 
-            for (const auto& entry : entries)
+            std::mutex meter;
+            auto process = [&](const GenericEntry& entry, VerifyFileResult& result)
             {
                 if (progress.cancelled())
                     MANGO_EXCEPTION("Cancelled.");
-
-                if (entry.folder)
-                {
-                    if (extract)
-                        std::filesystem::create_directories(destination + entry.name);
-                    continue;
-                }
 
                 File file(root, entry.name);
                 ConstMemory memory = file;
@@ -307,30 +304,100 @@ namespace amber
                         output.write(memory.address, memory.size);
                 }
 
-                VerifyFileResult result;
                 result.name = entry.name;
                 result.expected = entry.checksum;
                 result.size = entry.size;
-                if (check_checksums && (zip || entry.checksum))
+                result.checked = check_checksums && (zip || entry.checksum);
+                for (size_t pos = 0; pos < memory.size;)
                 {
-                    result.actual = crc32(0, memory);
-                    result.checked = true;
-                    result.ok = result.actual == entry.checksum;
-                    ++report.checked;
-                    if (!result.ok)
-                        ++report.errors;
-                }
-                else
-                {
-                    ++report.skipped;
-                    result.ok = true;
-                }
-                report.files.push_back(std::move(result));
+                    if (progress.cancelled())
+                        MANGO_EXCEPTION("Cancelled.");
+                    const size_t count = std::min<size_t>(512 << 10, memory.size - pos);
+                    if (result.checked)
+                        result.actual = crc32(result.actual, {memory.address + pos, count});
+                    pos += count;
 
-                done += entry.size;
-                progress.setExtract(done, total_bytes);
+                    // Publish in the same order as the additions, even when
+                    // several decoders finish in the same display frame.
+                    std::lock_guard lock(meter);
+                    done += count;
+                    progress.setExtract(done, total_bytes);
+                }
+                result.ok = !result.checked || result.actual == entry.checksum;
+            };
+
+            // Keep filesystem writes ordered. For verification Mango shares
+            // in-flight solid folders, while independent streams can overlap.
+            if (extract)
+            {
+                for (const auto& entry : entries)
+                {
+                    if (progress.cancelled())
+                        MANGO_EXCEPTION("Cancelled.");
+                    if (entry.folder)
+                        std::filesystem::create_directories(destination + entry.name);
+                    else
+                        process(entry, report.files.emplace_back());
+                }
+            }
+            else
+            {
+                std::erase_if(entries, [](const auto& e) { return e.folder; });
+                report.files.resize(entries.size());
+                const size_t lanes = std::clamp(std::thread::hardware_concurrency(), 1u, 16u);
+                ConcurrentQueue queue;
+                for (size_t first = 0; first < entries.size();)
+                {
+                    // File maps materialize whole members. Bound the requested
+                    // bytes per batch, admitting oversized members alone.
+                    constexpr u64 budget = 256ull << 20;
+                    size_t end = first + 1;
+                    u64 bytes = entries[first].size;
+                    while (end < entries.size() && end - first < 1024 &&
+                           bytes < budget && entries[end].size <= budget - bytes)
+                        bytes += entries[end++].size;
+
+                    std::atomic<size_t> next {first};
+                    std::exception_ptr failure;
+                    auto worker = [&]
+                    {
+                        try
+                        {
+                            for (;;)
+                            {
+                                const size_t i = next.fetch_add(1);
+                                if (i >= end)
+                                    break;
+                                process(entries[i], report.files[i]);
+                            }
+                        }
+                        catch (...)
+                        {
+                            next.store(end);
+                            std::lock_guard lock(meter);
+                            if (!failure)
+                                failure = std::current_exception();
+                        }
+                    };
+                    for (size_t i = 1; i < std::min(lanes, end - first); ++i)
+                        queue.enqueue(worker);
+                    worker();
+                    queue.wait();
+                    if (failure)
+                        std::rethrow_exception(failure);
+                    first = end;
+                }
             }
 
+            for (const auto& result : report.files)
+            {
+                if (result.checked)
+                    ++report.checked;
+                else
+                    ++report.skipped;
+                if (!result.ok)
+                    ++report.errors;
+            }
             report.passed = report.errors == 0;
             if (check_checksums)
                 progress.setVerifyReport(std::move(report));

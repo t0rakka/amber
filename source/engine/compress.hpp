@@ -41,6 +41,12 @@ namespace amber
         Intent intent = Intent::Balanced;
         bool verify_write = false;
         bool keep_raw = true;
+        bool one_file = false;
+
+        bool supportsSingleFileMode() const
+        {
+            return format == OutputFormat::SevenZip && (method == "lzma" || method == "lzma2");
+        }
 
         int minLevel() const
         {
