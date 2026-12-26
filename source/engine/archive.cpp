@@ -44,7 +44,7 @@ namespace amber::archive
             MANGO_EXCEPTION("Cancelled.");
     }
 
-    static constexpr size_t chunk = 4 << 20;
+    static constexpr size_t chunk = 256 << 10;
     static constexpr u64 fileLimit = 1ull << 30;
 
     static void verifyOutput(const fs::path& path, const Output& out, Progress& progress)
@@ -468,8 +468,16 @@ namespace amber::archive
 
             data.resize(e.size);
             std::ifstream input(nativePath(source), std::ios::binary);
-            if (!input || (e.size && !input.read(reinterpret_cast<char*>(data.data()), data.size())))
+            if (!input)
                 MANGO_EXCEPTION("Cannot read {}", source);
+            for (u64 pos = 0; pos < e.size;)
+            {
+                check(progress);
+                const size_t n = size_t(std::min<u64>(chunk, e.size - pos));
+                if (!input.read(reinterpret_cast<char*>(data.data() + pos), n))
+                    MANGO_EXCEPTION("Cannot read {}", source);
+                pos += n;
+            }
             e.crc = crc32(0, {data.data(), data.size()});
 
             if (!job.store && !looksPacked(probe, {data.data(), data.size()}))

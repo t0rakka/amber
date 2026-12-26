@@ -59,6 +59,8 @@ namespace amber
     {
         std::lock_guard lock(m_mutex);
         m_cancel.store(true, std::memory_order_relaxed);
+        if (!m_frozen)
+            m_state.message = "Cancelling";
         m_decision.notify_one();
     }
 
