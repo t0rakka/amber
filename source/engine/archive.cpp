@@ -44,7 +44,10 @@ namespace amber::archive
             MANGO_EXCEPTION("Cancelled.");
     }
 
-    static constexpr size_t chunk = 256 << 10;
+    // Cancellation polling must not change the streaming threshold or
+    // the number of encoder threads assigned to medium LZMA2 inputs.
+    static constexpr size_t ioChunk = 256 << 10;
+    static constexpr size_t schedulingChunk = 4 << 20;
     static constexpr u64 fileLimit = 1ull << 30;
 
     static void verifyOutput(const fs::path& path, const Output& out, Progress& progress)
@@ -54,12 +57,12 @@ namespace amber::archive
             MANGO_EXCEPTION("Archive size changed during readback.");
         std::ifstream input(path, std::ios::binary);
         input.exceptions(std::ios::badbit | std::ios::failbit);
-        std::vector<u8> buffer(chunk);
+        std::vector<u8> buffer(ioChunk);
         u32 sum = 0;
         for (u64 pos = 0; pos < out.position;)
         {
             check(progress);
-            size_t n = std::min<u64>(chunk, out.position - pos);
+            size_t n = std::min<u64>(ioChunk, out.position - pos);
             input.read(reinterpret_cast<char*>(buffer.data()), n);
             sum = crc32c(sum, {buffer.data(), n});
             pos += n;
@@ -208,14 +211,14 @@ namespace amber::archive
                            bool zip, Meter& meter)
     {
         std::ifstream input(nativePath(path), std::ios::binary);
-        std::vector<u8> buffer(chunk);
+        std::vector<u8> buffer(ioChunk);
         auto stream = [&](bool write)
         {
             u32 crc = 0;
             for (u64 pos = 0; pos < e.size;)
             {
                 check(meter.progress);
-                size_t n = std::min<u64>(chunk, e.size - pos);
+                size_t n = std::min<u64>(ioChunk, e.size - pos);
                 if (!input.read(reinterpret_cast<char*>(buffer.data()), n))
                     MANGO_EXCEPTION("Cannot read {}", path);
                 crc = crc32(crc, {buffer.data(), n});
@@ -366,7 +369,7 @@ namespace amber::archive
             const Work job {i, file.size, unsigned(std::min(threads, cores)), store};
             if (serial || tree.files.size() == 1)
                 streams.push_back(job);
-            else if (store && (file.size > fileLimit || (!zip && file.size >= chunk)))
+            else if (store && (file.size > fileLimit || (!zip && file.size >= schedulingChunk)))
                 copies.push_back(job);
             else if (file.size >= batchLimit || (large && method == "lzma2" && !store))
                 streams.push_back(job);
@@ -387,7 +390,7 @@ namespace amber::archive
                                             [](const Work& w) { return w.size >= mediumLimit; });
                 for (auto it = split; it != streams.end(); ++it)
                 {
-                    it->threads = unsigned(std::min<size_t>(cores / 2, (it->size + chunk - 1) / chunk));
+                    it->threads = unsigned(std::min<size_t>(cores / 2, (it->size + schedulingChunk - 1) / schedulingChunk));
                     buffered.push_back(*it);
                 }
                 streams.erase(split, streams.end());
@@ -459,7 +462,7 @@ namespace amber::archive
             check(progress);
             auto& e = entries[tree.folders.size() + job.index];
             const auto& source = tree.files[job.index].source;
-            if (foreground && job.store && (e.size > fileLimit || (!zip && e.size >= chunk)))
+            if (foreground && job.store && (e.size > fileLimit || (!zip && e.size >= schedulingChunk)))
             {
                 e.offset = out.position;
                 storeLarge(out, e, source, zip, meter);
@@ -473,7 +476,7 @@ namespace amber::archive
             for (u64 pos = 0; pos < e.size;)
             {
                 check(progress);
-                const size_t n = size_t(std::min<u64>(chunk, e.size - pos));
+                const size_t n = size_t(std::min<u64>(ioChunk, e.size - pos));
                 if (!input.read(reinterpret_cast<char*>(data.data() + pos), n))
                     MANGO_EXCEPTION("Cannot read {}", source);
                 pos += n;
