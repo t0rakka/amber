@@ -51,7 +51,9 @@ for the installed ranges. Rebuild Amber with matching Mango headers and librarie
 
 HBS compresses once per block. Store bypasses compression trials and
 keeps large raw files contiguous. Workers read and checksum smaller raw
-blocks in parallel. Large raw files stream in bounded chunks.
+blocks in parallel. Once those workers finish, HBS streams contiguous raw
+files larger than 4 MiB in bounded chunks, smallest first. This includes
+split files that fell back to a single raw block.
 
 ZIP and 7z use one archive writer. Workers encode independent files into
 private buffers and report consumed bytes, even while the writer is busy.
@@ -63,17 +65,25 @@ Only the writer appends data and updates the archive CRC. It can therefore
 rewind a speculative 7z stream and replace it with raw bytes. ZIP needs
 final sizes for its local headers and buffers compressed members.
 
-For 7z LZMA and LZMA2, Amber plans the work from file sizes and the raw
-storage rules. It starts larger compression jobs first and alternates direct
-streams with large raw copies. Workers prepare other files during both.
-Several 16–64 MiB LZMA2 files can share the CPU. A single large LZMA2
-stream gets up to the pool size in encoder threads (maximum 32). Classic
-LZMA uses at most two threads per file and favors parallel files.
+In automatic mode ZIP and 7z group files into batches from smallest to
+largest. Within a batch workers start larger jobs first to keep the CPU
+busy. The writer emits buffered members in increasing size order. A raw
+7z copy can run alongside a batch using a fixed-size copy buffer.
 
-Each batch contains up to 512 buffered files. Buffered input is limited to
-32 MiB alongside a direct compressed stream, or up to 256 MiB for 7z LZMA
-and LZMA2 without one. Other codecs use a 128 MiB limit. The foreground
-file, encoder workspaces and output buffers are additional memory costs.
+Each batch holds up to 512 files and at most 256 MiB of input for 7z LZMA
+and LZMA2, or 128 MiB for other codecs. Output buffers and encoder workspaces
+are additional memory costs. After the last batch, Amber processes large
+files one at a time in increasing size order.
+
+| Encoder | Switch to one file at a time | Threads per large file |
+| --- | ---: | --- |
+| 7z LZMA2 | 64 MiB | Full pool budget, up to 32 SDK threads |
+| 7z LZMA | 256 MiB | Up to two |
+| ZIP and other 7z codecs | 128 MiB | One |
+
+LZMA2 divides the available thread budget between file workers for smaller
+inputs. During the large-file phase only the SDK schedules encoding work.
+The actual number of busy threads depends on the data and encoder settings.
 The 7z warnings distinguish limited scheduled parallelism (350 ms) from a
 gap in input progress (500 ms).
 
@@ -110,7 +120,11 @@ Choose Maximum or disable raw storage to skip this shortcut.
 
 For split files Amber tries to keep the whole file directly mappable when
 the combined savings fall short. Pending compressed data is limited to 64 MiB
-per archive. At the limit the writer commits the split layout and continues.
+per archive. Once savings reach the target or the budget fills, HBS keeps
+the split layout and writes the buffered compressed parts. Earlier raw parts
+retain only their source ranges for the final store pass. Each later part
+commits directly from memory, compressed if it meets the threshold and raw
+otherwise.
 
 **Verify after compression** is off by default. When enabled, Amber closes the
 partial archive and reads it back before publishing it. It compares all bytes
@@ -136,6 +150,11 @@ HBS 1.1 offers two verification modes.
 - **Full verify** also decodes the files and checks their available checksums. Throughput counts reconstructed bytes. Use this mode to test the decoder and file contents.
 
 HBS 1.0 and other containers retain **Verify archive**. Files without a usable checksum are reported as skipped.
+
+After successful compression, choose **Fast verify** or **Full verify** for HBS,
+or **Verify archive** for ZIP and 7z, directly on the report. These actions
+check the saved archive whether or not automatic readback was enabled.
+Choose **Done** to close the report without another check.
 
 Compression, extraction and verification leave a report on screen. Press Enter or Esc to dismiss it. After extraction or verification this returns to the archive contents, where individual results are shown. Existing output names are preserved by choosing a numbered archive or extraction folder.
 

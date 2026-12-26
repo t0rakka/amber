@@ -293,9 +293,12 @@ namespace amber::archive
                     probe = candidate;
         }
         const size_t cores = std::clamp(ThreadPool::getInstance().size(), 1, 32);
-        const size_t lanes = threaded ? std::min<size_t>(32, cores + cores / 2) :
-                             zip ? 8 : std::min<size_t>(16, cores);
+        const bool lzma2 = codec.method == Compressor::LZMA2;
+        const size_t lanes = threaded ? cores : std::min<size_t>(zip ? 8 : 16, cores);
         const u64 batchLimit = threaded ? 256ull << 20 : 128ull << 20;
+        // A large LZMA2 member can occupy the encoder budget on its own.
+        // Leave room for several medium files in a parallel batch.
+        const u64 streamLimit = lzma2 ? 64ull << 20 : batchLimit;
         if (threaded)
             progress.setPhase(Phase::Planning, "Planning compression");
 
@@ -346,51 +349,27 @@ namespace amber::archive
             const auto& file = tree.files[i];
             const bool store = !file.size || file.size > fileLimit || method == "none" ||
                                (options.keep_raw && isStoreFormat(file.name));
-            const bool large = file.size >= (16ull << 20);
-            size_t threads = 1;
+            unsigned threads = 1;
             if (threaded && !store && file.size >= (2ull << 20))
             {
-                const size_t block = serial || large || tree.files.size() == 1 ? 1 << 20 : 8 << 20;
-                threads = method == "lzma" ? 2 : std::max<size_t>(2, (file.size + block - 1) / block);
+                constexpr u64 mib = 1ull << 20;
+                const u64 useful = lzma2 ? (file.size + mib - 1) / mib : 2;
+                threads = unsigned(std::min<u64>(cores, useful));
             }
-            const Work job {i, file.size, unsigned(std::min(threads, cores)), store};
-            if (serial || tree.files.size() == 1)
+            const Work job {i, file.size, threads, store};
+            if (serial || tree.files.size() == 1 || file.size >= streamLimit)
                 streams.push_back(job);
-            else if (store && (file.size > fileLimit || (!zip && file.size >= schedulingChunk)))
+            else if (!zip && store && file.size >= schedulingChunk)
                 copies.push_back(job);
-            else if (file.size >= batchLimit || (large && method == "lzma2" && !store))
-                streams.push_back(job);
             else
                 buffered.push_back(job);
         }
-        if (threaded && !serial)
+        if (!serial)
         {
-            // Several medium LZMA2 inputs can share the CPU more effectively
-            // than a succession of short exclusive streams. A lone stream
-            // still gets the full encoder budget and can write directly.
-            constexpr u64 mediumLimit = 64ull << 20;
-            if (method == "lzma2" && cores >= 4 &&
-                std::count_if(streams.begin(), streams.end(),
-                              [](const Work& w) { return w.size < mediumLimit; }) > 1)
-            {
-                auto split = std::stable_partition(streams.begin(), streams.end(),
-                                            [](const Work& w) { return w.size >= mediumLimit; });
-                for (auto it = split; it != streams.end(); ++it)
-                {
-                    it->threads = unsigned(std::min<size_t>(cores / 2, (it->size + schedulingChunk - 1) / schedulingChunk));
-                    buffered.push_back(*it);
-                }
-                streams.erase(split, streams.end());
-            }
-            // Within a job the codec and level are constant. Input size is
-            // the cost estimate, with known copies last in the worker list.
-            auto earlier = [](const Work& a, const Work& b)
-            {
-                return a.store != b.store ? !a.store : a.size > b.size;
-            };
-            std::stable_sort(streams.begin(), streams.end(), earlier);
-            std::stable_sort(copies.begin(), copies.end(), earlier);
-            std::stable_sort(buffered.begin(), buffered.end(), earlier);
+            auto smaller = [](const Work& a, const Work& b) { return a.size < b.size; };
+            std::stable_sort(buffered.begin(), buffered.end(), smaller);
+            std::stable_sort(copies.begin(), copies.end(), smaller);
+            std::stable_sort(streams.begin(), streams.end(), smaller);
         }
 
         const u64 ready = Time::ms();
@@ -449,7 +428,7 @@ namespace amber::archive
             check(progress);
             auto& e = entries[tree.folders.size() + job.index];
             const auto& source = tree.files[job.index].source;
-            if (foreground && job.store && (e.size > fileLimit || (!zip && e.size >= schedulingChunk)))
+            if (foreground && job.store && (e.size >= batchLimit || (!zip && e.size >= schedulingChunk)))
             {
                 e.offset = out.position;
                 storeLarge(out, e, source, zip, meter);
@@ -486,47 +465,52 @@ namespace amber::archive
                 append(job, data);
         };
 
-        size_t encoded = 0, copied = 0, next = 0;
+        size_t next = 0, copied = 0;
         ConcurrentQueue queue;
-        while (encoded < streams.size() || copied < copies.size() || next < buffered.size())
+        while (next < buffered.size() || copied < copies.size())
         {
             check(progress);
-            // Alternate CPU-heavy streams with cheap raw transfers. During a
-            // copy almost the entire thread budget is available to encoders.
-            const Work* front = nullptr;
-            if (encoded < streams.size() && (copied == copies.size() || encoded <= copied))
-                front = &streams[encoded++];
-            else if (copied < copies.size())
-                front = &copies[copied++];
-
-            const size_t slots = lanes - (front ? front->threads : 0);
-            // Raw streams use a fixed-size copy buffer. Reserve the full
-            // input budget for useful work while the writer is occupied.
-            const u64 budget = !front || front->store ? batchLimit :
-                std::min<u64>(32ull << 20, front->size / 2);
+            // Raw copies use a fixed-size buffer and can overlap file workers.
+            const Work* front = copied < copies.size() && (lanes > 1 || next == buffered.size())
+                ? &copies[copied++] : nullptr;
+            const size_t slots = lanes - (front ? 1 : 0);
             const size_t first = next;
             u64 bytes = 0;
             while (next < buffered.size() && next - first < 512 &&
-                   buffered[next].threads <= slots && buffered[next].size <= budget - bytes)
-            {
+                   buffered[next].size <= batchLimit - bytes)
                 bytes += buffered[next++].size;
-            }
 
-            // Thread costs decrease through the sorted list. The most
-            // expensive simultaneous set is therefore the first one.
             const size_t count = next - first;
             size_t workers = 0, cost = 0;
-            while (workers < count && cost + buffered[first + workers].threads <= slots)
-                cost += buffered[first + workers++].threads;
+            // Each worker starts with a large file and moves to smaller
+            // ones. Budget for the most expensive simultaneous set.
+            for (size_t i = next; i > first; )
+            {
+                auto& job = buffered[--i];
+                if (count > 1 && lzma2 && job.threads > 1)
+                {
+                    const auto blocks = (job.size + schedulingChunk - 1) / schedulingChunk;
+                    const size_t share = std::max<size_t>(1, slots / 2);
+                    job.threads = unsigned(std::min<size_t>(share, std::max<size_t>(2, blocks)));
+                }
+                if (cost < slots)
+                {
+                    job.threads = std::min(job.threads, unsigned(slots - cost));
+                    cost += job.threads;
+                    ++workers;
+                }
+                else
+                    job.threads = 1;
+            }
             if (threaded)
-                progress.setLimited(cost + (front ? front->threads : 0) < cores);
+                progress.setLimited(cost + (front ? 1 : 0) < cores);
             std::vector<std::vector<u8>> pending(count);
-            std::atomic<size_t> cursor {first};
+            std::atomic<size_t> cursor {0};
             std::mutex errors;
             std::exception_ptr failure;
             auto stop = [&]
             {
-                cursor.store(next);
+                cursor.store(count);
                 std::lock_guard lock(errors);
                 if (!failure)
                     failure = std::current_exception();
@@ -535,8 +519,13 @@ namespace amber::archive
             {
                 try
                 {
-                    for (size_t i = cursor++; i < next; i = cursor++)
+                    // Start expensive members first inside this batch, but
+                    // publish in ascending size order once all workers finish.
+                    for (size_t ticket = cursor++; ticket < count; ticket = cursor++)
+                    {
+                        const size_t i = next - 1 - ticket;
                         process(buffered[i], pending[i - first], false);
+                    }
                 }
                 catch (...)
                 {
@@ -564,6 +553,21 @@ namespace amber::archive
                 std::rethrow_exception(failure);
             for (size_t i = first; i < next; ++i)
                 append(buffered[i], pending[i - first]);
+        }
+        // All pending buffers have been written and released. The archive
+        // thread now drives one file at a time, leaving the full thread
+        // budget to the LZMA2 SDK and streaming its output to the writer.
+        {
+            std::vector<u8> input;
+            for (const auto& job : streams)
+            {
+                if (threaded)
+                    progress.setLimited(job.threads < cores);
+                // Growing a vector may temporarily keep both large allocations.
+                if (job.size > input.capacity() || job.store)
+                    std::vector<u8>().swap(input);
+                process(job, input, true);
+            }
         }
         progress.setLimited(false);
         // 7z assigns streams to nonempty files in physical order. Empty files

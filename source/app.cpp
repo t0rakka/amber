@@ -193,12 +193,12 @@ namespace amber
         startInputScan(std::move(cleaned));
     }
 
-    void App::startArchiveScan(std::string path)
+    void App::startArchiveScan(std::string path, ScanTarget target)
     {
         if (m_scan_thread.joinable())
             m_scan_thread.join();
 
-        m_scan_is_archive = true;
+        m_scan_target = target;
         m_scan_label = "Scanning archive";
         m_scan_error.clear();
         m_scan_current = 0;
@@ -244,7 +244,7 @@ namespace amber
             m_savedOptions[i] = applyIntent(Intent::Balanced, m_savedOptions[i]);
         }
         selectFormat(OutputFormat::Hbs);
-        m_scan_is_archive = false;
+        m_scan_target = ScanTarget::Compress;
         m_scan_label = "Scanning files";
         m_scan_error.clear();
         m_scan_current = 0;
@@ -293,13 +293,15 @@ namespace amber
             return;
         }
 
-        if (m_scan_is_archive)
+        if (m_scan_target != ScanTarget::Compress)
         {
             m_archive = std::move(m_scan_archive);
             m_output = availablePath(defaultExtractPath(m_archive.path), false);
             m_list_offset = 0;
             m_mode = Mode::Decompress;
             m_screen = Screen::Decompress;
+            if (m_scan_target == ScanTarget::FastVerify || m_scan_target == ScanTarget::FullVerify)
+                beginVerify(m_scan_target == ScanTarget::FastVerify);
         }
         else
         {
@@ -565,10 +567,23 @@ namespace amber
                     return;
                 }
             }
-            else if (m_screen == Screen::Report && m_close_btn.contains(x, y))
+            else if (m_screen == Screen::Report)
             {
-                dismissReport();
-                return;
+                if (m_close_btn.contains(x, y))
+                {
+                    dismissReport();
+                    return;
+                }
+                if (m_job_kind == JobKind::Compress && m_result.phase == Phase::Done)
+                {
+                    const bool fast = isHbsPath(m_result.archive) && m_fast_btn.contains(x, y);
+                    if (fast || m_verify_btn.contains(x, y))
+                    {
+                        // Load the published archive so per-file results are available after verification.
+                        startArchiveScan(m_result.archive, fast ? ScanTarget::FastVerify : ScanTarget::FullVerify);
+                        return;
+                    }
+                }
             }
             else if (m_screen == Screen::Decompress)
             {
@@ -1016,18 +1031,31 @@ namespace amber
         drawInstrument(ui);
         const int left = m_instruments.radius > 0 ? int(width * .48f) : px(20);
         const int w = width - left - px(20);
+        // Theme mint can be blue or pink. Keep successful checks consistently green.
+        const iris::Color green { .42f, 1.f, .52f, 1.f };
+        const bool passed = m_job_kind == JobKind::Verify && success && !unavailable &&
+                            r.verify.ran && r.verify.passed;
         const auto accent = !success || unavailable ? c.yellow : c.mint;
         const int top = std::max(px(58), (height - px(416))/2);
-        ui.caption({left, top, w, px(36)}, fmt::format("{} {}", action, outcome), accent, 23);
+        ui.caption({left, top, w, px(36)}, fmt::format("{} {}", action, passed ? "PASSED" : outcome),
+                   passed ? green : accent, 23);
         int y = top + px(46);
-        auto row = [&](const char* name, const std::string& value)
+        auto row = [&](const char* name, const std::string& value, bool highlight = false,
+                       const std::string& detail = {})
         {
             const int h = std::clamp((height - top - px(110))/(compress ? 13 : 10), px(20), px(36));
             if (y + h > height - px(60))
                 return;
             ui.canvas.draw({left, y, w, h - 1}, c.panel);
             ui.caption({left + px(10), y, px(114), h}, name, c.muted, 12);
-            ui.caption({left + px(130), y, w - px(140), h}, value, c.white, 13);
+            iris::Rect cell {left + px(130), y, w - px(140), h};
+            if (!detail.empty())
+            {
+                const int offset = px(148);
+                ui.caption({cell.x + offset, y, cell.w - offset, h}, detail, c.white, 13);
+                cell.w = std::min(cell.w, offset - px(8));
+            }
+            ui.caption(cell, value, highlight ? green : c.white, 13);
             y += h;
         };
 
@@ -1055,21 +1083,22 @@ namespace amber
         else if (!success || unavailable)
             row("Status", r.message);
         if (success && r.readback_started)
-            row("Readback", fmt::format("CRC32C passed    {}    {}", formatBytes(r.readback_done), formatDuration(r.readback_ms)));
+            row("Readback", "CRC32C PASSED", true, fmt::format("{}    {}", formatBytes(r.readback_done), formatDuration(r.readback_ms)));
         if (success && r.accepted_changes)
             row("Accepted", fmt::format("{} source changes", r.accepted_changes));
         if (extract || compress)
             row("Destination", m_output);
         if (r.verify.fast)
         {
-            row("Index CRC32C", "Passed");
-            row("Payload CRC32C", r.verify.payload_match ? "Passed" : "Failed");
-            row("Block CRC32C", fmt::format("{} passed    {} failed", r.verify.checked - r.verify.errors, r.verify.errors));
+            row("Index CRC32C", "PASSED", true);
+            row("Payload CRC32C", r.verify.payload_match ? "PASSED" : "Failed", r.verify.payload_match);
+            row("Block CRC32C", fmt::format("{} PASSED", r.verify.checked - r.verify.errors),
+                r.verify.checked > r.verify.errors, fmt::format("{} failed", r.verify.errors));
             row("File contents", "Use Full verify to check decoded files");
         }
         else if (r.verify.ran)
-            row("Checksums", fmt::format("{} passed    {} failed    {} skipped",
-                r.verify.checked - r.verify.errors, r.verify.errors, r.verify.skipped));
+            row("Checksums", fmt::format("{} PASSED", r.verify.checked - r.verify.errors),
+                r.verify.checked > r.verify.errors, fmt::format("{} failed    {} skipped", r.verify.errors, r.verify.skipped));
         if (!fast)
             row("Contents", fmt::format("{} files    {} folders    {}", r.files, r.folders, formatBytes(r.bytes_in)));
         row("Processed", formatBytes(r.bytes_done));
@@ -1092,6 +1121,21 @@ namespace amber
         if (r.blocks_total && !fast)
             row("Blocks", fmt::format("{} / {}", r.blocks_done, r.blocks_total));
         m_close_btn = {width - px(170), height - px(48), px(150), px(32)};
+        if (compress && success)
+        {
+            const bool hbs = isHbsPath(r.archive);
+            const int stride = std::min(px(158), (width - px(40) + px(8)) / (hbs ? 3 : 2));
+            auto button = [&](int slot)
+            {
+                return iris::Rect {width - px(20) + px(8) - slot * stride, height - px(48), stride - px(8), px(32)};
+            };
+            m_close_btn = button(1);
+            m_verify_btn = button(2);
+            m_fast_btn = hbs ? button(3) : iris::Rect {};
+            if (hbs)
+                theme::button(ui, m_fast_btn, "Fast verify", false, true, 13);
+            theme::button(ui, m_verify_btn, hbs ? "Full verify" : "Verify archive", false, true, 13);
+        }
         theme::button(ui, m_close_btn, compress ? "Done" : "Back to archive", true, true, 13);
     }
 
@@ -1326,7 +1370,7 @@ namespace amber
     {
         const auto& c = ui.colors;
         auto px = [&](int n) { return ui.px(n); };
-        drawHeader(ui, width, m_scan_is_archive ? "DECOMPRESS" : "COMPRESS", m_scan_label);
+        drawHeader(ui, width, m_scan_target == ScanTarget::Compress ? "COMPRESS" : "DECOMPRESS", m_scan_label);
 
         const u64 current = m_scan_current.load();
         const u64 total = m_scan_total.load();

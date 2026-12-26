@@ -59,6 +59,8 @@ namespace amber
             Decompress,
         };
 
+        enum class ScanTarget { Compress, Browse, FastVerify, FullVerify };
+
         enum class JobKind
         {
             None,
@@ -84,7 +86,7 @@ namespace amber
         void drawInstrument(iris::Widgets& ui);
         void drawReport(iris::Widgets& ui, int width, int height);
         void settleScan();
-        void startArchiveScan(std::string path);
+        void startArchiveScan(std::string path, ScanTarget target = ScanTarget::Browse);
         void startInputScan(std::vector<std::string> inputs);
         void draw(iris::Widgets& ui, VkExtent2D extent);
         void drawIdle(iris::Widgets& ui, int width, int height);
@@ -122,7 +124,7 @@ namespace amber
         std::string m_scan_error;
         ArchiveInfo m_scan_archive;
         InputScan m_scan_result;
-        bool m_scan_is_archive = false;
+        ScanTarget m_scan_target = ScanTarget::Compress;
 
         std::vector<std::string> m_inputs;
         std::string m_output;

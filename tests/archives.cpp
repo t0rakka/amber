@@ -349,6 +349,60 @@ static void mixedSchedule(const std::string& root)
                 "Scheduled output order");
 }
 
+// The large member must follow the buffered batch even if discovered first.
+static void sizeHandoff(const std::string& root)
+{
+    const auto large = root + "large.dat";
+    const auto small = root + "small.dat";
+    const auto medium = root + "medium.dat";
+    {
+        std::ofstream out(large, std::ios::binary);
+        const std::string block(1 << 20, 'a');
+        for (int i = 0; i < 64; ++i)
+            out << block;
+    }
+    std::ofstream(small) << std::string(4096, 's');
+    std::ofstream(medium) << std::string(2 << 20, 'm');
+
+    for (auto format : {OutputFormat::Zip, OutputFormat::SevenZip})
+    {
+        const bool zip = format == OutputFormat::Zip;
+        CompressOptions options;
+        options.format = format;
+        options.method = zip ? "deflate" : "lzma2";
+        options.verify_write = true;
+        options.keep_raw = false;
+        const auto path = root + (zip ? "ordered.zip" : "ordered.7z");
+        Progress progress;
+        progress.reset();
+        compressArchive({large, medium, small}, path, options, progress);
+        const auto result = progress.takeResult();
+        require(result.phase == Phase::Done && result.bytes_done == (66 << 20) + 4096,
+                "Size handoff input accounting");
+        // ZIP local headers contain UTF-8 names. The 7z index lists names
+        // in physical stream order using UTF-16LE.
+        const auto bytes = read(path);
+        auto position = [&](const char* name)
+        {
+            std::string encoded;
+            while (*name)
+            {
+                encoded += *name++;
+                if (!zip)
+                    encoded += char(0);
+            }
+            return bytes.find(encoded);
+        };
+        const auto last = position("large.dat");
+        require(position("small.dat") < position("medium.dat") &&
+                position("medium.dat") < last && last != std::string::npos, "Size handoff order");
+        progress.reset();
+        verifyArchive(path, progress);
+        const auto report = progress.takeResult().verify;
+        require(report.passed && report.checked == 3, "Size handoff verification");
+    }
+}
+
 static void countOverflow(const std::string& path)
 {
     archive::Output out;
@@ -408,6 +462,7 @@ int mangoMain(const mango::CommandLine&)
         storeFormats(root);
         rawScreening(root);
         mixedSchedule(root);
+        sizeHandoff(root);
         multiFileProgress(root, false, "lzma2");
         multiFileProgress(root, true, "lzma2");
         multiFileProgress(root, true, "lzma");
