@@ -97,10 +97,14 @@ Fast, Balanced and Fast extract use 95%. Maximum uses 98%. Unchecking the box
 tries compression even for known formats. In HBS, failed or expanding blocks still
 fall back to raw storage, and files over 2 GiB always stay raw.
 
+All three writers recognize compressed media, web fonts, software packages,
+ZIP-based documents and Git object packs by name. Ordinary game `.pack`
+files, plain tar archives, BMP and WAV remain eligible for compression.
+HBS groups small stored files into shared blocks of up to 2 MiB.
+
 For 7z LZMA and LZMA2 with raw storage enabled and a threshold of 95% or
-lower, Amber also stores Git object packs directly. For other files of at
-least 128 KiB it uses Zstandard, when available, to sample the beginning,
-middle and end. If all samples save less than about 0.5%, Amber can store
+lower, Amber also samples other files of at least 128 KiB with Zstandard,
+when available. It checks the beginning, middle and end. If all samples save less than about 0.5%, Amber can store
 the file directly. This can miss compressible regions between samples.
 Choose Maximum or disable raw storage to skip this shortcut.
 

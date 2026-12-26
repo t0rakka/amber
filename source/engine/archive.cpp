@@ -243,19 +243,6 @@ namespace amber::archive
         e.crc = sum;
     }
 
-    static bool gitPack(std::string_view name)
-    {
-        // Git pack entries already contain deflated data. Do not classify
-        // arbitrary game assets with a .pack extension as Git archives.
-        constexpr std::string_view prefix = "objects/pack/pack-";
-        const auto pos = name.rfind(prefix);
-        if (pos == name.npos || (pos && name[pos - 1] != '/') || !name.ends_with(".pack"))
-            return false;
-        const auto id = name.substr(pos + prefix.size(), name.size() - pos - prefix.size() - 5);
-        return (id.size() == 40 || id.size() == 64) &&
-               id.find_first_not_of("0123456789abcdef") == id.npos;
-    }
-
     static bool looksPacked(const Compressor& probe, ConstMemory data)
     {
         // Opaque inputs such as Git LFS objects have no useful extension.
@@ -358,7 +345,7 @@ namespace amber::archive
             check(progress);
             const auto& file = tree.files[i];
             const bool store = !file.size || file.size > fileLimit || method == "none" ||
-                               (options.keep_raw && isStoreFormat(file.name)) || (screen && gitPack(file.name));
+                               (options.keep_raw && isStoreFormat(file.name));
             const bool large = file.size >= (16ull << 20);
             size_t threads = 1;
             if (threaded && !store && file.size >= (2ull << 20))

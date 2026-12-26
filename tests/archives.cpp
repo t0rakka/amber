@@ -3,6 +3,7 @@
 #include <mango/core/system.hpp>
 #include "engine/archive.hpp"
 #include "engine/extract.hpp"
+#include "engine/formats.hpp"
 #include <filesystem>
 #include <iostream>
 #include <random>
@@ -235,6 +236,47 @@ static void deferredWrites(const std::string& root)
     }
 }
 
+static void storeFormats(const std::string& root)
+{
+    for (auto name : {"icon.APNG", "image.SvGz", "movie.hevc", "book.m4b", "lib.whl",
+                      "app.jar", "data.tzst", "doc.xlsm", "asset.3mf", "font.woff2"})
+        require(isStoreFormat(name), "Missed a compressed format");
+    for (auto name : {"game.pack", "image.bmp", "data.tar", "sound.wav", "icon.svg",
+                      "bundle.jar.txt", "folder.zip/file", "file"})
+        require(!isStoreFormat(name), "Incorrectly skipped a compressible input");
+    require(isStoreFormat("repo/.git/objects/pack/pack-" + std::string(64, 'b') + ".pack"),
+            "Missed Git pack");
+
+    const auto input = root + "formats/";
+    fs::create_directory(input);
+    // Repetitive bytes make it obvious if the encoder was actually run.
+    for (auto name : {"first.WOFF2", "second.kra"})
+        std::ofstream(input + name) << std::string(4096, 'a');
+    for (auto format : {OutputFormat::Hbs, OutputFormat::Zip, OutputFormat::SevenZip})
+    {
+        for (bool raw : {true, false})
+        {
+            CompressOptions options;
+            options.format = format;
+            options.method = "deflate";
+            options.keep_raw = raw;
+            const auto path = root + (raw ? "formats-skip" : "formats-force") +
+                (format == OutputFormat::Hbs ? ".hbs" : format == OutputFormat::Zip ? ".zip" : ".7z");
+            Progress progress;
+            progress.reset();
+            compressArchive({input}, path, options, progress);
+            const auto info = inspectArchive(path);
+            require(info.files == 2, "Missing stored format input");
+            for (const auto& entry : info.entries)
+                if (!entry.folder)
+                    require(entry.stored == raw, "Store incompressible raw override");
+            if (format == OutputFormat::Hbs && raw)
+                require(info.summary.fused_blocks == 1 && info.summary.stored_blocks == 1,
+                        "Small stored files should share one HBS block");
+        }
+    }
+}
+
 static void rawScreening(const std::string& root)
 {
     const auto input = root + "screen/";
@@ -363,6 +405,7 @@ int mangoMain(const mango::CommandLine&)
             roundTrip(OutputFormat::SevenZip, method, root);
         directCommit(root);
         deferredWrites(root);
+        storeFormats(root);
         rawScreening(root);
         mixedSchedule(root);
         multiFileProgress(root, false, "lzma2");
