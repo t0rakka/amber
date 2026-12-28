@@ -218,11 +218,11 @@ and extraction use the supercharged V8.
 
 The engine and turbine follow measured throughput, independent of dial range.
 Scanning, verification, completion, cancellation and errors have distinct cues.
-Amber mixes recorded loops and a turbo release at 48 kHz mono.
+Amber mixes recorded loops and a turbo release at 48 kHz through Mango’s stereo mixer.
 It loads the clips when you first enable FX and falls back to synthesis if
 the recordings are unavailable. The playback
 layer uses AudioToolbox on macOS, WinMM on Windows and ALSA on Linux.
-On Linux, install the ALSA development package before configuring for sound.
+On Linux, install the ALSA development package before configuring Mango for sound.
 Without it, Amber still builds and runs silently.
 
 ## Themes
@@ -283,12 +283,9 @@ the track and lowers the effects. The track loops until the ETA reaches
 10 seconds, then fades out. Ending the job stops playback. The FX mute
 and volume controls apply to both music and effects.
 
-Audio is mixed at 48 kHz mono. A background thread decodes music into
-a 128 KiB PCM ring buffer. The decoders are vendored in `external/` and
-require no extra packages. License notices are in the individual files.
-
-- [dr_mp3 and dr_wav](https://github.com/mackron/dr_libs/tree/dfbebc36e7a17a0f9511798c1bd77d96f0e74413)
-- [stb_vorbis](https://github.com/nothings/stb/blob/21866938dc8288aec83f31bb02e655a0d3847cd7/stb_vorbis.c)
+Build Mango with `MANGO_BUILD_AUDIO=ON`. Mango streams stereo music on a
+background thread. Amber centers the engine loops and varies their pitch
+with throughput.
 
 ### Recording credits
 

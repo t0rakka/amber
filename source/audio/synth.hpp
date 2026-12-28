@@ -1,7 +1,7 @@
 #pragma once
 
 #include <cstdint>
-#include <span>
+#include <mango/audio/audio.hpp>
 #include <vector>
 
 namespace amber::audio
@@ -13,7 +13,6 @@ namespace amber::audio
         Cue cue = Cue::Quiet;
         float speed = 0;
         float load = 0;
-        float volume = 0;
     };
 
     struct EngineSounds
@@ -25,11 +24,11 @@ namespace amber::audio
     class Synth
     {
     public:
-        static constexpr int sampleRate = 48000;
+        static constexpr int sampleRate = mango::audio::sampleRate;
         // The bank is immutable and must outlive the audio stream.
         const EngineSounds* sounds = nullptr;
         void startScan() { scanHold = sampleRate / 7; }
-        void render(std::span<int16_t> output, Controls controls);
+        void render(std::span<mango::audio::Frame> output, Controls controls) noexcept;
 
     private:
         Cue cue = Cue::Quiet;

@@ -48,7 +48,7 @@ namespace amber::audio
         return float(random >> 8) * (2.0f / 16777216.0f) - 1;
     }
 
-    void Synth::render(std::span<int16_t> output, Controls controls)
+    void Synth::render(std::span<mango::audio::Frame> output, Controls controls) noexcept
     {
         const bool drive = controls.cue == Cue::Heavy || controls.cue == Cue::Compress || controls.cue == Cue::Extract;
         const bool scan = controls.cue == Cue::Scan;
@@ -72,16 +72,15 @@ namespace amber::audio
         }
         if (!drive && !scan && !verify && !scanHold && scanGain < .0001f && age > 1.8f)
         {
-            std::fill(output.begin(), output.end(), 0);
+            std::fill(output.begin(), output.end(), mango::audio::Frame {});
             return;
         }
 
         const float target = drive ? .13f + .87f * controls.speed : 0;
         const bool turbo = cue == Cue::Extract;
-        const float volume = std::clamp(controls.volume, 0.f, 1.f);
         for (auto& sample : output)
         {
-            gain += .003f * (volume - gain);
+            gain += .003f * (1.f - gain);
             rpm += (target > rpm ? .00019f : .00009f) * (target - rpm);
             boost += .000095f * (rpm - boost);
             engine += (drive ? .001f : .00013f) * (float(drive) - engine);
@@ -199,7 +198,8 @@ namespace amber::audio
             knock *= .996f;
             if (age < 2)
                 age += dt;
-            sample = int16_t(30000 * std::clamp(mix*gain,-1.f,1.f));
+            const float mono = (30000.f / 32768.f) * std::clamp(mix*gain,-1.f,1.f);
+            sample = {mono, mono};
         }
     }
 }

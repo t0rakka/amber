@@ -1,6 +1,5 @@
 #pragma once
 
-#include "output.hpp"
 #include "music.hpp"
 #include "synth.hpp"
 #include <atomic>
@@ -25,7 +24,7 @@ namespace amber::audio
         float level = .35f;
         Controls latest {};
         void publish();
-        static void generate(void* user, std::span<int16_t> samples);
+        static void generate(void* user, std::span<mango::audio::Frame> samples) noexcept;
 
         // Only the audio consumer touches synth while output is open.
         std::atomic<uint32_t> controls {0};
@@ -34,6 +33,7 @@ namespace amber::audio
         EngineSounds bank;
         Synth synth;
         Music music;
-        Output output; // stop callbacks before destroying their state
+        mango::audio::Voice engine;
+        mango::audio::Device output {4}; // stop callbacks before destroying their state
     };
 }
