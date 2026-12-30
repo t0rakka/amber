@@ -1,5 +1,7 @@
 # Amber
 
+[Build from source](#building)
+
 Amber creates, inspects, verifies and extracts HBS, ZIP and 7z archives using [Mango](https://github.com/t0rakka/mango) and [Iris](https://github.com/t0rakka/iris).
 
 HBS is a block container over Mango's filesystem (`Path` + `File`). Large files split into 4 MB macro-blocks that compress and decompress in parallel. Files smaller than 64 KB fuse into 2 MB blocks. The mapper keeps a decompressed-block cache so archives can be browsed without extracting.
@@ -307,27 +309,91 @@ the supplied `repina.wav` recording.
 
 ## Building
 
-Same layout as iFap: CMake presets, Ninja, installed Mango and Iris.
+Use a C++20 compiler, CMake 3.21 or newer, Git and Ninja. The standalone
+presets download verified snapshots of Mango and Iris into the build directory
+and compile them with the app. No separate checkout or installation of either
+library is needed. The first configure requires internet access.
 
-```bash
-cmake --preset default
-cmake --build --preset default
-./build/amber
+### macOS
+
+Install Xcode Command Line Tools and Homebrew. Install the [Vulkan SDK for macOS](https://vulkan.lunarg.com/sdk/home#mac)
+with the Vulkan loader and MoltenVK available to the system. Then run
+
+```sh
+brew install cmake ninja pkg-config glslang fmt zlib libdeflate zstd little-cms2 \
+  jpeg-xl openjpeg webp libavif libheif libraw lz4 bzip2 freetype harfbuzz
 ```
 
-Windows (vcpkg):
+### Linux (Debian or Ubuntu)
+
+Install a Vulkan driver for your GPU. These packages enable the X11 backend
+and common codecs. Mango detects additional optional codecs and window
+backends at configure time.
+
+```sh
+sudo apt-get update
+sudo apt-get install git cmake ninja-build pkg-config g++ libfmt-dev zlib1g-dev \
+  libdeflate-dev libzstd-dev liblcms2-dev liblz4-dev libbz2-dev libvulkan-dev \
+  glslang-dev glslang-tools libfreetype-dev libharfbuzz-dev libx11-dev \
+  libxext-dev libxrandr-dev libjxl-dev libopenjp2-7-dev libwebp-dev \
+  libavif-dev libheif-dev libraw-dev libasound2-dev
+```
+
+### Compile and run on macOS or Linux
+
+```sh
+git clone https://github.com/t0rakka/amber.git
+cd amber
+cmake --preset standalone
+cmake --build --preset standalone
+./build-standalone/amber
+```
+
+### Windows
+
+Use a Visual Studio 2022 Developer PowerShell with Desktop development with
+C++, Git, CMake and Ninja on PATH. Install a Vulkan-capable graphics driver.
+If you already have a current bootstrapped vcpkg, set `VCPKG_ROOT` to its
+directory and skip the first three commands.
 
 ```powershell
-cmake --preset vcpkg
-cmake --build --preset vcpkg
+git clone https://github.com/microsoft/vcpkg.git
+$env:VCPKG_ROOT = (Resolve-Path .\vcpkg).Path
+& "$env:VCPKG_ROOT\bootstrap-vcpkg.bat" -disableMetrics
+
+git clone https://github.com/t0rakka/amber.git
+cd amber
+cmake --preset standalone-vcpkg
+cmake --build --preset standalone-vcpkg
+.\build-standalone-vcpkg\amber.exe
 ```
+
+CMake points vcpkg at the pinned Mango `vcpkg.json` before loading the
+toolchain. It installs the `base`, `image` and `vulkan` features under
+`build-standalone-vcpkg/vcpkg_installed`. The first build can take a while.
+If vcpkg reports a missing baseline or port version, update your full vcpkg
+checkout with `git pull --ff-only` in its directory and rerun its bootstrap script.
+
+### Development with installed libraries
+
+If Mango (with Vulkan and window support, plus audio) and Iris are already installed,
+use `cmake --preset default` followed by `cmake --build --preset default`.
+For installed packages with the vcpkg toolchain use `vcpkg` in both commands.
+These presets share `build/`. Use a clean build directory when switching toolchains.
+
+### Updating the pins
+
+Each app owns its [dependency pins](cmake/standalone.cmake). To update a
+library, change its full Git commit and the SHA-256 of the corresponding
+`https://codeload.github.com/t0rakka/<library>/tar.gz/<commit>` archive
+together. Reconfigure and rebuild. The installed-package presets ignore the pins.
 
 Assets load from `../data/` relative to the binary, or from `amber.hbs` beside the executable.
 
 ## Packaging
 
-Run these optional targets from the build directory with `mango-compress`
-on PATH. Normal builds use loose assets and skip packaging.
+Run these optional targets from the build directory. Standalone builds compile
+`mango-compress` on demand. Installed builds need it on PATH. Normal builds use loose assets and skip packaging.
 
 - `ninja pack` rebuilds `amber.hbs` beside the executable on any platform.
   It contains the contents of `data/`, including all themes and shared assets.
@@ -335,6 +401,6 @@ on PATH. Normal builds use loose assets and skip packaging.
   to resume live development with loose files.
 - On Windows, `ninja zip` creates an unsigned `amber.zip` with `amber.exe`,
   the DLLs beside it, a freshly packed `amber.hbs` and the license.
-  It replaces the staging directory `build/zip/` and leaves any development
+  It replaces the staging directory `zip/` under the build directory and leaves any development
   archive beside the executable untouched. Use a clean Release build with
   the required runtime DLLs present.

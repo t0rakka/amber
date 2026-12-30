@@ -4,6 +4,11 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
+option(STANDALONE "Build pinned Mango and Iris from source" OFF)
+if(STANDALONE)
+    include(cmake/standalone.cmake)
+endif()
+
 project(amber LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -39,16 +44,22 @@ else()
     endif()
 endif()
 
-find_package(mango REQUIRED)
+if(STANDALONE)
+    add_standalone_libraries(ON)
+    set(compressor_arg "-DMANGO_COMPRESS=$<TARGET_FILE:mango-compress>")
+else()
+    find_package(mango REQUIRED)
+    find_package(iris 0.1 CONFIG REQUIRED)
+endif()
 if(NOT TARGET mango::audio)
     message(FATAL_ERROR "Amber requires Mango built with MANGO_BUILD_AUDIO=ON")
 endif()
-find_package(iris 0.1 CONFIG REQUIRED)
 file(GLOB engine_sources CONFIGURE_DEPENDS "source/engine/*.cpp" "source/engine/*.hpp")
 add_library(amber_engine STATIC ${engine_sources})
 target_include_directories(amber_engine PUBLIC source)
 target_link_libraries(amber_engine PUBLIC mango::mango)
-target_link_libraries(amber PRIVATE amber_engine iris::iris mango::audio)
+# amber_engine already exposes mango::audio through the Mango aggregate.
+target_link_libraries(amber PRIVATE amber_engine iris::iris)
 
 add_executable(tester tests/tester.cpp)
 add_executable(amber_archive_tests EXCLUDE_FROM_ALL tests/archives.cpp)
@@ -73,6 +84,7 @@ foreach(action IN ITEMS pack zip)
             "-DAMBER_EXE=$<TARGET_FILE:amber>"
             "-DAMBER_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
             "-DACTION=${action}"
+            ${compressor_arg}
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/package.cmake"
         DEPENDS amber
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
